@@ -8,6 +8,9 @@
     activeTab: 'reader',
     settings: {
       inlineTranslateEnabled: true,
+      inlineMode: 'bilingual',
+      inlineShowVocabHints: true,
+      inlineShowReviewHint: true,
       inlineMaxChars: 2400,
       readingMode: 'bilingual',
       conversationScope: 'current',
@@ -44,9 +47,18 @@
     },
     vocab: {
       items: [],
+      duePreview: [],
       stats: { total: 0, dueCount: 0, masteredCount: 0, totalLookups: 0 },
       filter: 'all',
       search: '',
+    },
+    miniReview: {
+      expanded: false,
+      dismissed: false,
+      revealed: false,
+      currentWord: '',
+      clearedFlash: false,
+      clearedTimer: null,
     },
     review: {
       mode: 'flashcard', // 'flashcard' | 'dictation'
@@ -130,8 +142,11 @@
       sort_desc: '↓ 最新优先',
       sort_asc: '↑ 最早优先',
       current_conv_fallback: '当前对话',
-      inline_on: '主聊译文 开',
-      inline_off: '主聊译文 关',
+      inline_mode_bilingual: '主聊 双语',
+      inline_mode_translation: '主聊 译文',
+      inline_mode_original: '主聊 原文',
+      inline_off: '主聊 关',
+      quick_lookup_btn: '查词',
       speak_block: '🔊 朗读',
       stop_block: '⏹ 停止',
     },
@@ -149,8 +164,11 @@
       sort_desc: '↓ 最新優先',
       sort_asc: '↑ 最早優先',
       current_conv_fallback: '目前對話',
-      inline_on: '主聊譯文 開',
-      inline_off: '主聊譯文 關',
+      inline_mode_bilingual: '主聊 雙語',
+      inline_mode_translation: '主聊 譯文',
+      inline_mode_original: '主聊 原文',
+      inline_off: '主聊 關',
+      quick_lookup_btn: '查詞',
       speak_block: '🔊 朗讀',
       stop_block: '⏹ 停止',
     },
@@ -168,8 +186,11 @@
       sort_desc: '↓ Newest',
       sort_asc: '↑ Oldest',
       current_conv_fallback: 'Current Chat',
-      inline_on: 'Inline ON',
+      inline_mode_bilingual: 'Inline Bi',
+      inline_mode_translation: 'Inline Tr',
+      inline_mode_original: 'Inline EN',
       inline_off: 'Inline OFF',
+      quick_lookup_btn: 'Lookup',
       speak_block: '🔊 Listen',
       stop_block: '⏹ Stop',
     },
@@ -748,14 +769,44 @@
   // -------------------------------------------------------------------------
   // Rendering: Header & Tabs
   // -------------------------------------------------------------------------
+  const INLINE_MODE_DESCS = {
+    original: '零延迟内联展开英文思考原文（不调用翻译接口，纯离线可用），可附带生词与高频词提示。',
+    translation: '仅内联展示目标语言译文，最简洁省空间，适合搭配宿主自带折叠英文块。',
+    bilingual: '逐段上下双语对照展示，无需点开宿主折叠块即可边读原文边核对译文（默认）。',
+  };
+
+  function resolveInlineMode(mode) {
+    return ['original', 'translation', 'bilingual'].includes(mode) ? mode : 'bilingual';
+  }
+
+  function renderInlineControlsState() {
+    const on = Boolean(state.settings.inlineTranslateEnabled);
+    const mode = resolveInlineMode(state.settings.inlineMode);
+    const splitWrap = $('#inline-split-wrap');
+    if (splitWrap) {
+      splitWrap.classList.toggle('is-on', on);
+      const labelEl = splitWrap.querySelector('.tv-pill-label');
+      if (labelEl) {
+        labelEl.textContent = on ? t(`inline_mode_${mode}`) : t('inline_off');
+      }
+    }
+
+    const activeChoice = on ? mode : 'off';
+    $$('#inline-mode-menu [data-inline-choice]').forEach((btn) => {
+      const selected = btn.dataset.inlineChoice === activeChoice;
+      btn.classList.toggle('is-selected', selected);
+      btn.setAttribute('aria-checked', String(selected));
+    });
+
+    const menuVocab = $('#menu-inline-vocab-hints');
+    if (menuVocab) menuVocab.checked = state.settings.inlineShowVocabHints !== false;
+    const menuReview = $('#menu-inline-review-hint');
+    if (menuReview) menuReview.checked = state.settings.inlineShowReviewHint !== false;
+  }
+
   function renderHeaderState() {
     applyUiI18n();
-    const inlineBtn = $('#btn-inline-toggle');
-    if (inlineBtn) {
-      const on = Boolean(state.settings.inlineTranslateEnabled);
-      inlineBtn.classList.toggle('is-on', on);
-      inlineBtn.querySelector('.tv-pill-label').textContent = on ? t('inline_on') : t('inline_off');
-    }
+    renderInlineControlsState();
 
     const vBadge = $('#badge-vocab');
     if (vBadge) vBadge.textContent = String(state.vocab.stats.total || 0);
@@ -885,11 +936,147 @@
     }
   }
 
+  function renderMiniReview() {
+    const host = $('#home-mini-review');
+    if (!host) return;
+    const queue = Array.isArray(state.vocab.duePreview) ? state.vocab.duePreview : [];
+    const dueCount = Math.max(queue.length, Number(state.vocab.stats.dueCount) || 0);
+    const current = queue[0] || null;
+    if (current && state.miniReview.currentWord !== current.word) {
+      state.miniReview.currentWord = current.word;
+      state.miniReview.revealed = false;
+    }
+
+    const sig = [
+      state.miniReview.clearedFlash ? '1' : '0',
+      state.miniReview.dismissed ? '1' : '0',
+      state.miniReview.expanded ? '1' : '0',
+      state.miniReview.revealed ? '1' : '0',
+      dueCount,
+      current ? `${current.word}:${current.mastery}:${current.meaning}` : '',
+    ].join('|');
+    if (host.dataset.sig === sig) return;
+    host.dataset.sig = sig;
+
+    if (state.miniReview.clearedFlash && queue.length === 0) {
+      host.hidden = false;
+      host.classList.add('is-cleared');
+      host.innerHTML = `
+        <div class="tv-mini-review-strip">
+          <div class="tv-mini-review-info">
+            <strong style="color:var(--tv-green)">🎉 今日待复习已全部清空！</strong>
+          </div>
+          <button type="button" class="tv-mini-dismiss-btn" data-mrev-act="dismiss" title="关闭" aria-label="关闭">✕</button>
+        </div>
+      `;
+      return;
+    }
+
+    host.classList.remove('is-cleared');
+    if (dueCount <= 0 || !current || state.miniReview.dismissed) {
+      host.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+
+    host.hidden = false;
+
+    if (!state.miniReview.expanded) {
+      host.innerHTML = `
+        <div class="tv-mini-review-strip">
+          <div class="tv-mini-review-info">
+            <span class="tv-mini-due-badge tv-tabular">⏰ 今日待复习 ${dueCount} 词</span>
+            <span class="tv-mini-preview-word" title="${escapeHtml(current.word)}">${escapeHtml(current.word)}</span>
+          </div>
+          <div class="tv-mini-review-actions">
+            <button type="button" class="tv-btn-primary tv-btn-sm" data-mrev-act="expand">就地刷词</button>
+            <button type="button" class="tv-btn-ghost" data-mrev-act="goto-review">完整复习</button>
+            <button type="button" class="tv-mini-dismiss-btn" data-mrev-act="dismiss" title="本次会话隐藏" aria-label="隐藏">✕</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const phone = current.usphone || current.ukphone;
+    const masteryLabel =
+      current.mastery === 'mastered' ? '已掌握' : current.mastery === 'learning' ? '学习中' : '未熟';
+
+    host.innerHTML = `
+      <div class="tv-mini-card">
+        <div class="tv-mini-card-head">
+          <span class="tv-mini-due-badge tv-tabular">⏰ 就地刷词 · 剩余 ${dueCount} 词</span>
+          <div class="tv-mini-review-actions">
+            <button type="button" class="tv-link-btn" data-mrev-act="goto-review">进入复习页</button>
+            <button type="button" class="tv-mini-dismiss-btn" data-mrev-act="collapse" title="收起为胶囊" aria-label="收起">▴</button>
+          </div>
+        </div>
+        <div class="tv-mini-card-word-row">
+          <span class="tv-mini-card-word">${escapeHtml(current.word)}</span>
+          ${phone ? `<span class="tv-phonetic">/${escapeHtml(phone)}/</span>` : ''}
+          <button type="button" class="tv-icon-btn" data-mrev-act="speak" data-word="${escapeHtml(current.word)}" title="朗读发音">🔊</button>
+          <span class="tv-mastery-pill tv-mastery-${escapeHtml(current.mastery || 'new')}">${masteryLabel}</span>
+        </div>
+        ${
+          current.exampleEn
+            ? `<div class="tv-mini-card-example">${highlightWordInSentence(current.exampleEn, current.word)}</div>`
+            : ''
+        }
+        ${
+          !state.miniReview.revealed
+            ? `<button type="button" class="tv-btn-primary tv-btn-sm" data-mrev-act="reveal" style="width:100%">显示释义</button>`
+            : `<div class="tv-mini-card-answer">
+                <div class="tv-mini-card-meaning">${renderMeaningHtml(current.pos, current.meaning)}</div>
+                <div class="tv-mini-rate-row">
+                  <button type="button" class="tv-mini-rate-btn tv-mini-rate-again" data-mrev-rate="again">重来</button>
+                  <button type="button" class="tv-mini-rate-btn tv-mini-rate-hard" data-mrev-rate="hard">困难</button>
+                  <button type="button" class="tv-mini-rate-btn tv-mini-rate-good" data-mrev-rate="good">良好</button>
+                  <button type="button" class="tv-mini-rate-btn tv-mini-rate-easy" data-mrev-rate="easy">简单</button>
+                </div>
+              </div>`
+        }
+      </div>
+    `;
+  }
+
+  async function submitMiniReviewRating(word, rating) {
+    try {
+      const res = await apiFetch('/api/vocab/review', {
+        method: 'POST',
+        body: { word, rating },
+      });
+      state.vocab.stats = res.stats || state.vocab.stats;
+      state.vocab.duePreview = Array.isArray(res.duePreview) ? res.duePreview : [];
+      const idx = state.vocab.items.findIndex((it) => it.word.toLowerCase() === word.toLowerCase());
+      if (idx >= 0 && res.item) state.vocab.items[idx] = res.item;
+      state.miniReview.revealed = false;
+      state.miniReview.currentWord = '';
+
+      if (state.vocab.duePreview.length === 0) {
+        state.miniReview.expanded = false;
+        state.miniReview.clearedFlash = true;
+        clearTimeout(state.miniReview.clearedTimer);
+        state.miniReview.clearedTimer = setTimeout(() => {
+          state.miniReview.clearedFlash = false;
+          renderMiniReview();
+        }, 2800);
+      }
+      renderHeaderState();
+      renderMiniReview();
+      if (rating === 'again') {
+        showToast(`「${word}」已记为重来，10 分钟后复现`);
+      }
+    } catch (err) {
+      showToast(`提交复习失败：${err.message}`);
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Rendering: Tab 1 (Thinking Reader)
   // -------------------------------------------------------------------------
   function renderReader() {
     renderHeaderState();
+    renderMiniReview();
     const container = $('#reader-stream');
     const statusEl = $('#reader-status');
     if (!container) return;
@@ -1276,6 +1463,7 @@
         body: { word, rating },
       });
       state.vocab.stats = res.stats;
+      if (Array.isArray(res.duePreview)) state.vocab.duePreview = res.duePreview;
       const idx = state.vocab.items.findIndex((it) => it.word.toLowerCase() === word.toLowerCase());
       if (idx >= 0 && res.item) state.vocab.items[idx] = res.item;
 
@@ -1305,6 +1493,21 @@
   // -------------------------------------------------------------------------
   // Rendering: Tab 4 (Settings)
   // -------------------------------------------------------------------------
+  function applySettingsInlineUiState(enabled, mode) {
+    const resolved = resolveInlineMode(mode);
+    const seg = $('#set-inline-mode-seg');
+    if (seg) {
+      seg.dataset.selectedMode = resolved;
+      seg.querySelectorAll('button[data-inline-mode]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.inlineMode === resolved);
+      });
+    }
+    const descEl = $('#info-inline-mode-desc');
+    if (descEl) descEl.textContent = INLINE_MODE_DESCS[resolved] || INLINE_MODE_DESCS.bilingual;
+    const subBox = $('#set-inline-suboptions');
+    if (subBox) subBox.classList.toggle('is-disabled', !enabled);
+  }
+
   function renderSettingsForm() {
     const s = state.settings;
     $('#set-conversation-scope').value = s.conversationScope === 'all' ? 'all' : 'current';
@@ -1312,7 +1515,12 @@
     const autoCheckEl = $('#set-auto-check-updates');
     if (autoCheckEl) autoCheckEl.checked = s.autoCheckUpdates !== false;
     $('#set-inline-enabled').checked = Boolean(s.inlineTranslateEnabled);
+    const vocabHintEl = $('#set-inline-vocab-hints');
+    if (vocabHintEl) vocabHintEl.checked = s.inlineShowVocabHints !== false;
+    const reviewHintEl = $('#set-inline-review-hint');
+    if (reviewHintEl) reviewHintEl.checked = s.inlineShowReviewHint !== false;
     $('#set-inline-maxchars').value = String(s.inlineMaxChars || 2400);
+    applySettingsInlineUiState(Boolean(s.inlineTranslateEnabled), s.inlineMode);
     $('#set-theme-mode').value = s.themeMode || 'auto';
     $('#set-ui-lang').value = s.uiLang || 'auto';
     $('#set-target-lang').value = s.targetLang || 'zh-CN';
@@ -1636,6 +1844,9 @@
   function closeMenus({ keepPopover = false } = {}) {
     $('#context-menu').hidden = true;
     $('#selection-bar').hidden = true;
+    const inlineMenu = $('#inline-mode-menu');
+    if (inlineMenu) inlineMenu.hidden = true;
+    $('#btn-inline-menu')?.setAttribute('aria-expanded', 'false');
     if (!keepPopover) {
       $('#lookup-popover').hidden = true;
       state.popover.open = false;
@@ -1834,6 +2045,10 @@
         },
       });
       state.vocab.stats = res.stats;
+      if (Array.isArray(res.duePreview)) {
+        state.vocab.duePreview = res.duePreview;
+        if (res.duePreview.length > 0) state.miniReview.dismissed = false;
+      }
       if (state.popover.open && state.popover.data) {
         state.popover.data.inVocab = true;
         state.popover.data.vocabItem = res.item;
@@ -1886,6 +2101,7 @@
       state.conversationId = data.activeConversationId || state.conversations[0]?.id || '';
     }
     state.vocab.stats = data.vocabStats || state.vocab.stats;
+    if (Array.isArray(data.duePreview)) state.vocab.duePreview = data.duePreview;
 
     $('#info-proxy').textContent = data.detectedProxy || '未检测到（直连）';
     $('#info-cache-count').textContent = String(data.cacheStats?.count || 0);
@@ -1914,7 +2130,7 @@
     // Avoid interrupting user while selecting text or reading a popup
     if (silent) {
       const sel = window.getSelection()?.toString().trim();
-      if (sel || state.popover.open || !$('#context-menu').hidden) return;
+      if (sel || state.popover.open || !$('#context-menu').hidden || !$('#inline-mode-menu')?.hidden) return;
     }
 
     state.isLoadingThoughts = true;
@@ -1964,8 +2180,10 @@
         translationError: data.translationError || '',
       };
       if (data.vocabStats) state.vocab.stats = data.vocabStats;
+      if (Array.isArray(data.duePreview)) state.vocab.duePreview = data.duePreview;
       state.isLoadingThoughts = false;
       renderConversationHeader();
+      renderMiniReview();
       if (changed) renderReader();
     } catch (err) {
       state.isLoadingThoughts = false;
@@ -1981,7 +2199,9 @@
     const data = await apiFetch('/api/vocab');
     state.vocab.items = data.items || [];
     state.vocab.stats = data.stats || state.vocab.stats;
+    if (Array.isArray(data.duePreview)) state.vocab.duePreview = data.duePreview;
     if (state.activeTab === 'vocab') renderVocab();
+    renderMiniReview();
     renderHeaderState();
   }
 
@@ -2041,33 +2261,34 @@
     return { en: para?.en || '', zh: para?.zh || '' };
   }
 
+  async function switchTab(nextTab) {
+    state.activeTab = nextTab;
+    closeMenus();
+    $$('.tv-tab').forEach((b) => {
+      const active = b.dataset.tab === nextTab;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-selected', String(active));
+    });
+    $$('.tv-view').forEach((v) => v.classList.toggle('is-active', v.id === `view-${nextTab}`));
+
+    if (nextTab === 'reader') {
+      await loadThoughts({ silent: false });
+    } else if (nextTab === 'vocab') {
+      await loadVocab();
+      renderVocab();
+    } else if (nextTab === 'review') {
+      await loadVocab();
+      rebuildReviewQueue();
+      renderReview();
+    } else if (nextTab === 'settings') {
+      await loadBootstrap();
+    }
+  }
+
   function bindEvents() {
     // Tabs
     $$('.tv-tab').forEach((tabBtn) => {
-      tabBtn.addEventListener('click', async () => {
-        const nextTab = tabBtn.dataset.tab;
-        state.activeTab = nextTab;
-        closeMenus();
-        $$('.tv-tab').forEach((b) => {
-          const active = b.dataset.tab === nextTab;
-          b.classList.toggle('is-active', active);
-          b.setAttribute('aria-selected', String(active));
-        });
-        $$('.tv-view').forEach((v) => v.classList.toggle('is-active', v.id === `view-${nextTab}`));
-
-        if (nextTab === 'reader') {
-          await loadThoughts({ silent: false });
-        } else if (nextTab === 'vocab') {
-          await loadVocab();
-          renderVocab();
-        } else if (nextTab === 'review') {
-          await loadVocab();
-          rebuildReviewQueue();
-          renderReview();
-        } else if (nextTab === 'settings') {
-          await loadBootstrap();
-        }
-      });
+      tabBtn.addEventListener('click', () => switchTab(tabBtn.dataset.tab));
     });
 
     // Conversation switcher
@@ -2085,17 +2306,141 @@
       showToast('已同步最新思考过程');
     });
 
-    // Inline main-chat hook toggle
+    // Inline main-chat hook split-pill toggle & mode menu
+    async function applyInlineQuickPatch(patch, toastMsg) {
+      try {
+        const res = await apiFetch('/api/settings', {
+          method: 'POST',
+          body: patch,
+        });
+        state.settings = res.settings;
+        renderHeaderState();
+        renderSettingsForm();
+        if (toastMsg) showToast(toastMsg);
+      } catch (err) {
+        showToast(`更新主聊设置失败：${err.message}`);
+      }
+    }
+
+    const INLINE_MODE_LABELS = {
+      original: '仅原文',
+      translation: '仅译文',
+      bilingual: '原文+译文',
+    };
+
     $('#btn-inline-toggle')?.addEventListener('click', async () => {
       const next = !state.settings.inlineTranslateEnabled;
-      const res = await apiFetch('/api/settings', {
-        method: 'POST',
-        body: { inlineTranslateEnabled: next },
+      const modeLabel = INLINE_MODE_LABELS[resolveInlineMode(state.settings.inlineMode)];
+      await applyInlineQuickPatch(
+        { inlineTranslateEnabled: next },
+        next ? `已开启主聊内联（${modeLabel}）` : '已关闭主聊天流内联展示'
+      );
+    });
+
+    $('#btn-inline-menu')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const menu = $('#inline-mode-menu');
+      const btn = $('#btn-inline-menu');
+      if (!menu || !btn) return;
+      const wasOpen = !menu.hidden;
+      closeMenus();
+      if (wasOpen) return;
+      renderInlineControlsState();
+      const rect = btn.getBoundingClientRect();
+      positionFloatingEl(menu, rect.right - 236, rect.bottom + 4);
+      btn.setAttribute('aria-expanded', 'true');
+    });
+
+    $('#inline-mode-menu')?.addEventListener('click', async (e) => {
+      const choiceBtn = e.target.closest('[data-inline-choice]');
+      if (!choiceBtn) return;
+      const choice = choiceBtn.dataset.inlineChoice;
+      closeMenus();
+      if (choice === 'off') {
+        await applyInlineQuickPatch({ inlineTranslateEnabled: false }, '已关闭主聊天流内联展示');
+      } else {
+        await applyInlineQuickPatch(
+          { inlineTranslateEnabled: true, inlineMode: choice },
+          `主聊内联已切换为「${INLINE_MODE_LABELS[choice] || choice}」`
+        );
+      }
+    });
+
+    $('#menu-inline-vocab-hints')?.addEventListener('change', async (e) => {
+      const next = Boolean(e.target.checked);
+      await applyInlineQuickPatch(
+        { inlineShowVocabHints: next },
+        next ? '主聊内联已开启生词与高频词速览' : '主聊内联已隐藏生词与高频词速览'
+      );
+    });
+
+    $('#menu-inline-review-hint')?.addEventListener('change', async (e) => {
+      const next = Boolean(e.target.checked);
+      await applyInlineQuickPatch(
+        { inlineShowReviewHint: next },
+        next ? '主聊内联已开启首次待复习轻提醒' : '主聊内联已关闭待复习提醒'
+      );
+    });
+
+    // Home quick lookup bar
+    $('#home-quick-lookup-input')?.addEventListener('keydown', async (e) => {
+      if (e.key === 'Enter' && e.shiftKey) {
+        e.preventDefault();
+        const input = e.target;
+        const term = input.value.trim();
+        if (!term) return;
+        input.value = '';
+        await saveTermToVocab({ term });
+      }
+    });
+
+    $('#home-quick-lookup-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = $('#home-quick-lookup-input');
+      const term = (input?.value || '').trim();
+      if (!term) return;
+      const rect = input.getBoundingClientRect();
+      openLookupPopover({
+        term,
+        x: rect.left,
+        y: rect.bottom + 4,
       });
-      state.settings = res.settings;
-      renderHeaderState();
-      renderSettingsForm();
-      showToast(next ? '已开启主聊天流内联中文译文' : '已关闭主聊天流内联中文译文');
+    });
+
+    // Home mini due-review capsule interactions
+    $('#home-mini-review')?.addEventListener('click', async (e) => {
+      const rateBtn = e.target.closest('[data-mrev-rate]');
+      if (rateBtn) {
+        const cur = state.vocab.duePreview[0];
+        if (cur) await submitMiniReviewRating(cur.word, rateBtn.dataset.mrevRate);
+        return;
+      }
+      const actBtn = e.target.closest('[data-mrev-act]');
+      if (!actBtn) return;
+      const act = actBtn.dataset.mrevAct;
+      if (act === 'expand') {
+        state.miniReview.expanded = true;
+        state.miniReview.revealed = false;
+        renderMiniReview();
+      } else if (act === 'collapse') {
+        state.miniReview.expanded = false;
+        state.miniReview.revealed = false;
+        renderMiniReview();
+      } else if (act === 'dismiss') {
+        state.miniReview.dismissed = true;
+        state.miniReview.expanded = false;
+        state.miniReview.clearedFlash = false;
+        renderMiniReview();
+      } else if (act === 'reveal') {
+        state.miniReview.revealed = true;
+        renderMiniReview();
+        const cur = state.vocab.duePreview[0];
+        if (cur && state.settings.autoSpeak) playPronunciation(cur.word);
+      } else if (act === 'speak') {
+        playPronunciation(actBtn.dataset.word || state.vocab.duePreview[0]?.word || '');
+      } else if (act === 'goto-review') {
+        await switchTab('review');
+      }
     });
 
     // Reading mode segmented control
@@ -2295,6 +2640,11 @@
     // Dismiss popups on outside click or Escape
     document.addEventListener('mousedown', (e) => {
       if (!e.target.closest('#context-menu')) $('#context-menu').hidden = true;
+      if (!e.target.closest('#inline-mode-menu') && !e.target.closest('#btn-inline-menu')) {
+        const inlineMenu = $('#inline-mode-menu');
+        if (inlineMenu) inlineMenu.hidden = true;
+        $('#btn-inline-menu')?.setAttribute('aria-expanded', 'false');
+      }
       if (!e.target.closest('#selection-bar') && !e.target.closest('.tv-para-en')) {
         $('#selection-bar').hidden = true;
       }
@@ -2303,7 +2653,8 @@
         !e.target.closest('#lookup-popover') &&
         !e.target.closest('.w-tok') &&
         !e.target.closest('#context-menu') &&
-        !e.target.closest('#selection-bar')
+        !e.target.closest('#selection-bar') &&
+        !e.target.closest('#home-quick-lookup-form')
       ) {
         closeMenus();
       }
@@ -2429,6 +2780,20 @@
     });
 
     // Settings tab
+    $('#set-inline-enabled')?.addEventListener('change', (e) => {
+      const seg = $('#set-inline-mode-seg');
+      applySettingsInlineUiState(Boolean(e.target.checked), seg?.dataset.selectedMode || state.settings.inlineMode);
+    });
+
+    $$('#set-inline-mode-seg button[data-inline-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.inlineMode;
+        const enabledEl = $('#set-inline-enabled');
+        if (enabledEl && !enabledEl.checked) enabledEl.checked = true;
+        applySettingsInlineUiState(true, mode);
+      });
+    });
+
     $('#set-proxy-mode')?.addEventListener('change', (e) => {
       $('#custom-proxy-field').hidden = e.target.value !== 'custom';
     });
@@ -2490,6 +2855,9 @@
           thoughtSortOrder: $('#set-thought-sort').value,
           autoCheckUpdates: $('#set-auto-check-updates') ? $('#set-auto-check-updates').checked : true,
           inlineTranslateEnabled: $('#set-inline-enabled').checked,
+          inlineMode: $('#set-inline-mode-seg')?.dataset.selectedMode || state.settings.inlineMode || 'bilingual',
+          inlineShowVocabHints: $('#set-inline-vocab-hints') ? $('#set-inline-vocab-hints').checked : true,
+          inlineShowReviewHint: $('#set-inline-review-hint') ? $('#set-inline-review-hint').checked : true,
           inlineMaxChars: Number($('#set-inline-maxchars').value) || 2400,
           themeMode: $('#set-theme-mode').value,
           uiLang: $('#set-ui-lang').value,

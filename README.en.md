@@ -22,7 +22,8 @@ A native, zero-dependency **Google Antigravity** plugin that translates English 
 - **Click, Drag-Select & Custom Right-Click Lookup**: Left-click any word, highlight any phrase, or right-click for an instant context menu with phonetics (US/UK), exam tags, inflections, definitions, and contextual sentence translation.
 - **Multi-Voice TTS & Paragraph Read-Aloud**: 5 online natural voices (`Youdao US/UK`, `Google en-US/en-GB/en-AU`) + OS/browser local English system voices, adjustable playback speed (`0.75x–1.25x`), and one-click full-block read-aloud.
 - **Vocabulary Book & SM-2 Spaced Repetition**: Automatically captures the exact AI thinking sentence as context, color-highlights saved words (including inflections via lemma matching) in future thinking chains, and provides **Flashcard Review**, **Audio Dictation/Spelling Quiz**, plus **Anki TSV / CSV / Markdown** export.
-- **Optional Main-Chat Inline Translation Hook**: Official `PostInvocation` hook renders concise translations via `metadata.user_markdown` with empty `systemMessage` (0 extra model tokens, 3.2s fail-open timeout, shared cache, one-click toggle).
+- **3-Mode Main-Chat Inline Companion Hook (0 Tokens)**: Official `PostInvocation` hook renders via `metadata.user_markdown` with empty `systemMessage` (0 model tokens, 3.2s fail-open timeout, shared cache). Supports an independent toggle plus **`Original`** (zero-latency offline English unfold), **`Translation`**, and **`Original + Translation`** (default interleaved paragraph-by-paragraph bilingual view), enriched with offline reappearing-vocab hits, core vocabulary glosses, and a once-per-session due-review reminder.
+- **Lightweight Main-Panel Shortcuts**: Header split-pill toggles inline mode on/off and switches between all 3 modes without leaving the reader; the Reader home tab adds a slim single-row quick-lookup input (`Enter` to look up, `Shift+Enter` to save) and an auto-hiding mini due-review flashcard bar for in-place SM-2 review.
 - **Dynamic Host Theme Sync**: Automatically mirrors Antigravity's Dark, Light, and custom color theme plugins in real time via host CSS variables, `MutationObserver`, luminance probing, and `color-mix()`.
 - **Multi-Language & Optional LLM Upgrade**: Works out-of-the-box with free multi-engine fallback and auto proxy detection; supports translating into Simplified Chinese, Traditional Chinese, Japanese, Korean, Spanish, or French, plus optional DeepSeek / OpenAI / Gemini / local Ollama API keys.
 - **In-Plugin Soft Auto-Update**: Automatically checks GitHub Releases with a dismissible update banner & Settings indicator (`Update & Restart`, `Remind Later`, or `Skip Version`); supports clean Git fast-path + zero-dependency pure-Node ZIP verification/rollback fallback and automatic Sidecar restart without touching your vocabulary data.
@@ -44,7 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/s863608933-dotcom/antigravity-think
 ```
 
 ### Manual ZIP Download (No Git Needed)
-1. Download **`think-vocab-v1.1.0.zip`** from the [Latest Release](https://github.com/s863608933-dotcom/antigravity-think-vocab/releases/latest).
+1. Download **`think-vocab-v1.2.0.zip`** from the [Latest Release](https://github.com/s863608933-dotcom/antigravity-think-vocab/releases/latest).
 2. Extract it directly into:
    - Windows: `%USERPROFILE%\.gemini\config\plugins\think-vocab`
    - macOS / Linux: `~/.gemini/config/plugins/think-vocab`

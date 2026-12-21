@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -40,6 +40,14 @@ const {
   translateParagraphs,
 } = await import('../lib/translator.mjs');
 const { startStandaloneServer } = await import('../sidecars/panel/main.mjs');
+const { formatInlineMarkdown } = await import('../hooks/post-invocation-translate.mjs');
+const {
+  buildVocabLookupIndex,
+  extractInlineCoreHints,
+  findVocabHitsInText,
+  formatBriefGloss,
+  stripCodeForVocabScan,
+} = await import('../lib/vocab-analyzer.mjs');
 
 test.after(() => {
   try {
@@ -349,6 +357,10 @@ test('Sidecar standalone HTTP server E2E: static assets and full CRUD APIs', asy
 
     const boot = await (await fetch(`${url}/api/bootstrap`)).json();
     assert.equal(boot.settings.inlineTranslateEnabled, true);
+    assert.equal(boot.settings.inlineMode, 'bilingual');
+    assert.equal(boot.settings.inlineShowVocabHints, true);
+    assert.equal(boot.settings.inlineShowReviewHint, true);
+    assert.ok(Array.isArray(boot.duePreview));
     assert.ok(boot.coreVocabCount > 500);
 
     let meaning = '有弹性的；健壮的';
@@ -379,6 +391,8 @@ test('Sidecar standalone HTTP server E2E: static assets and full CRUD APIs', asy
     ).json();
     assert.equal(saveRes.created, true);
     assert.ok(saveRes.stats.total >= 1);
+    assert.ok(Array.isArray(saveRes.duePreview));
+    assert.ok(saveRes.duePreview.some((d) => d.word.toLowerCase() === 'resilient'));
 
     const revRes = await (
       await fetch(`${url}/api/vocab/review`, {
@@ -388,6 +402,8 @@ test('Sidecar standalone HTTP server E2E: static assets and full CRUD APIs', asy
       })
     ).json();
     assert.equal(revRes.item.mastery, 'learning');
+    assert.ok(Array.isArray(revRes.duePreview));
+    assert.ok(!revRes.duePreview.some((d) => d.word.toLowerCase() === 'resilient'));
 
     const expRes = await (await fetch(`${url}/api/vocab/export?format=anki`)).json();
     assert.ok(expRes.content.includes('resilient'));
@@ -406,6 +422,9 @@ test('Sidecar standalone HTTP server E2E: static assets and full CRUD APIs', asy
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          inlineMode: 'original',
+          inlineShowVocabHints: false,
+          inlineShowReviewHint: false,
           readingMode: 'blur',
           conversationScope: 'all',
           thoughtSortOrder: 'asc',
@@ -418,6 +437,9 @@ test('Sidecar standalone HTTP server E2E: static assets and full CRUD APIs', asy
         }),
       })
     ).json();
+    assert.equal(setRes.settings.inlineMode, 'original');
+    assert.equal(setRes.settings.inlineShowVocabHints, false);
+    assert.equal(setRes.settings.inlineShowReviewHint, false);
     assert.equal(setRes.settings.readingMode, 'blur');
     assert.equal(setRes.settings.conversationScope, 'all');
     assert.equal(setRes.settings.thoughtSortOrder, 'asc');
@@ -426,9 +448,11 @@ test('Sidecar standalone HTTP server E2E: static assets and full CRUD APIs', asy
     assert.equal(setRes.settings.speechRate, 0.9);
     assert.equal(setRes.settings.themeMode, 'auto');
     assert.equal(setRes.settings.targetLang, 'zh-TW');
+    assert.equal(getSettings().inlineMode, 'original');
     assert.equal(getSettings().voiceEngine, 'google-au');
     assert.equal(getSettings().conversationScope, 'all');
     assert.equal(getSettings().thoughtSortOrder, 'asc');
+    updateSettings({ inlineMode: 'bilingual', inlineShowVocabHints: true, inlineShowReviewHint: true });
 
     if (!OFFLINE_MODE) {
       const ttsMulti = await (
@@ -880,5 +904,223 @@ test('Soft-update E2E: check, skip, SHA-256 verified 302 ZIP apply, restart call
     updateSettings({ skippedUpdateVersion: '' });
     await new Promise((r) => server.close(r));
     await new Promise((r) => mockGh.close(r));
+  }
+});
+
+test('vocab-analyzer & store: inlineMode defaults, aliases, brief glosses, and code-safe scanning', () => {
+  const defaults = normalizeSettings({});
+  assert.equal(defaults.inlineMode, 'bilingual');
+  assert.equal(defaults.inlineShowVocabHints, true);
+  assert.equal(defaults.inlineShowReviewHint, true);
+
+  assert.equal(normalizeSettings({ inlineMode: 'original' }).inlineMode, 'original');
+  assert.equal(normalizeSettings({ inlineMode: 'translation' }).inlineMode, 'translation');
+  assert.equal(normalizeSettings({ inlineMode: 'en' }).inlineMode, 'original');
+  assert.equal(normalizeSettings({ inlineMode: 'zh' }).inlineMode, 'translation');
+  assert.equal(normalizeSettings({ inlineMode: 'both' }).inlineMode, 'bilingual');
+  assert.equal(normalizeSettings({ inlineMode: 'invalid-mode' }).inlineMode, 'bilingual');
+
+  assert.equal(formatBriefGloss('adj. 幂等的（多次执行结果完全一致的性质）；其他含义', 12), '幂等的');
+  assert.equal(formatBriefGloss('v. 评估，评定；估算', 12), '评估，评定');
+
+  const sampleWithCode =
+    'Check `resilient_fn` and ```js\nconst ephemeral = 1;\n``` while evaluating fallback architecture cleanly.';
+  assert.ok(!stripCodeForVocabScan(sampleWithCode).includes('resilient_fn'));
+  assert.ok(!stripCodeForVocabScan(sampleWithCode).includes('ephemeral'));
+
+  const { index, knownLemmas } = buildVocabLookupIndex([
+    { word: 'architecture', lemma: 'architecture', mastery: 'mastered', meaning: '架构' },
+    { word: 'evaluate', lemma: 'evaluate', mastery: 'new', meaning: '评估，评定' },
+  ]);
+  const hits = findVocabHitsInText(sampleWithCode, index, knownLemmas, {
+    limit: 4,
+    prioritizeUnmastered: true,
+  });
+  assert.deepEqual(
+    hits.map((h) => h.word),
+    ['evaluate', 'architecture']
+  );
+
+  const core = extractInlineCoreHints(sampleWithCode, knownLemmas, { limit: 4, vocabIndex: index });
+  assert.ok(core.some((c) => c.word === 'fallback'));
+  assert.ok(!core.some((c) => c.word === 'evaluate'));
+  assert.ok(!core.some((c) => c.word === 'ephemeral'));
+
+  const formattedBi = formatInlineMarkdown({
+    mode: 'bilingual',
+    originalParagraphs: ['First sentence.', 'Second sentence.'],
+    translatedParagraphs: ['第一句。', '第二句。'],
+    stepIndex: 5,
+    vocabHits: [{ word: 'evaluate', meaning: 'v. 评估，评定' }],
+    coreHints: [{ word: 'fallback', gloss: '回退，兜底方案' }],
+    dueCount: 3,
+    showReviewHint: true,
+    includePanelLink: true,
+  });
+  assert.ok(formattedBi.includes('🌐 思考双语'));
+  assert.ok(formattedBi.includes('> First sentence.\n> ↳ 第一句。'));
+  assert.ok(formattedBi.includes('> Second sentence.\n> ↳ 第二句。'));
+  assert.ok(formattedBi.includes('⭐ **复现生词**：`evaluate`（评估，评定）'));
+  assert.ok(formattedBi.includes('💡 **高频词**：`fallback`（回退，兜底方案）'));
+  assert.ok(formattedBi.includes('⏰ 今日待复习 **3** 词'));
+});
+
+test('PostInvocation hook E2E (deterministic offline): original, translation, bilingual modes & lightweight hints', async () => {
+  const hookScript = join(PLUGIN_ROOT, 'hooks', 'post-invocation-translate.mjs');
+  const mockTranscript = join(TEMP_ROOT, 'mock-modes-transcript.jsonl');
+
+  // Seed one due vocab word so recall + due-review reminder trigger deterministically
+  upsertVocabItem({
+    word: 'orchestrate',
+    lemma: 'orchestrate',
+    pos: 'v.',
+    meaning: '编排，协同调度',
+    exampleEn: 'Orchestrate multiple agents reliably.',
+  });
+
+  // Tiny local OpenAI-compatible mock server for deterministic translation/bilingual E2E even offline
+  const mockLlm = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const userMsg = String(body?.messages?.[1]?.content || '');
+    const translated = userMsg
+      .split(/\s*⟦\s*TVSEP\s*⟧\s*/)
+      .map((part, idx) => `译文段${idx + 1}：${part.slice(0, 12)}`)
+      .join('\n\n⟦TVSEP⟧\n\n');
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: translated } }] }));
+  });
+  await new Promise((r) => mockLlm.listen(0, '127.0.0.1', r));
+  const llmPort = mockLlm.address().port;
+
+  const runHook = (stdinPayload) =>
+    new Promise((resolveProc, rejectProc) => {
+      const child = spawn(process.execPath, [hookScript], {
+        env: { ...process.env, THINK_VOCAB_DATA_DIR: process.env.THINK_VOCAB_DATA_DIR },
+        windowsHide: true,
+      });
+      const outChunks = [];
+      const errChunks = [];
+      const timer = setTimeout(() => {
+        child.kill();
+        rejectProc(new Error('hook child timeout'));
+      }, 8000);
+      child.stdout.on('data', (c) => outChunks.push(c));
+      child.stderr.on('data', (c) => errChunks.push(c));
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        rejectProc(err);
+      });
+      child.on('close', (status) => {
+        clearTimeout(timer);
+        resolveProc({
+          status,
+          stdout: Buffer.concat(outChunks).toString('utf8'),
+          stderr: Buffer.concat(errChunks).toString('utf8'),
+        });
+      });
+      child.stdin.end(JSON.stringify(stdinPayload));
+    });
+
+  const rows = [
+    { step_index: 0, type: 'USER_INPUT', content: 'Test modes' },
+    {
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      thinking:
+        'We need to orchestrate the fallback architecture cleanly.\n\nEnsure resilient caching works offline.',
+    },
+  ];
+  writeFileSync(mockTranscript, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+
+  const prevSettings = getSettings();
+  try {
+    // 1. Original mode: works completely offline with zero LLM/network call + vocab/core/due hints
+    updateSettings({
+      inlineTranslateEnabled: true,
+      inlineMode: 'original',
+      inlineShowVocabHints: true,
+      inlineShowReviewHint: true,
+      provider: 'free',
+    });
+    const orig1 = await runHook({ conversationId: 'conv-mode-orig', transcriptPath: mockTranscript });
+    assert.equal(orig1.status, 0, orig1.stderr);
+    const mdOrig1 = JSON.parse(orig1.stdout).injectSteps[0].systemMessage.metadata.user_markdown;
+    assert.ok(mdOrig1.includes('🌐 思考原文'));
+    assert.ok(mdOrig1.includes('We need to orchestrate the fallback architecture cleanly.'));
+    assert.ok(!mdOrig1.includes('↳'));
+    assert.ok(mdOrig1.includes('⭐ **复现生词**：`orchestrate`'));
+    assert.ok(mdOrig1.includes('💡 **高频词**：'));
+    assert.ok(mdOrig1.includes('⏰ 今日待复习'));
+
+    // Second step in same conversation: does NOT repeat due reminder or panel link
+    rows.push({
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      thinking: 'Verifying a second concise thinking block without spam.',
+    });
+    writeFileSync(mockTranscript, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    const orig2 = await runHook({ conversationId: 'conv-mode-orig', transcriptPath: mockTranscript });
+    assert.equal(orig2.status, 0, orig2.stderr);
+    const mdOrig2 = JSON.parse(orig2.stdout).injectSteps[0].systemMessage.metadata.user_markdown;
+    assert.ok(mdOrig2.includes('Step #2'));
+    assert.ok(!mdOrig2.includes('⏰ 今日待复习'));
+    assert.ok(!mdOrig2.includes('sidecar://think-vocab/panel/'));
+
+    // 2. Bilingual mode (default): interleaved paragraph-by-paragraph Original + ↳ Translation
+    updateSettings({
+      inlineTranslateEnabled: true,
+      inlineMode: 'bilingual',
+      inlineShowVocabHints: true,
+      inlineShowReviewHint: true,
+      provider: 'llm',
+      proxy: { mode: 'direct', url: '' },
+      llm: {
+        protocol: 'openai',
+        baseUrl: `http://127.0.0.1:${llmPort}/v1`,
+        apiKey: 'mock-key',
+        model: 'mock-model',
+      },
+    });
+    const rowsBi = [
+      { step_index: 0, type: 'USER_INPUT', content: 'Test bilingual' },
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        thinking:
+          'We need to orchestrate the fallback architecture cleanly.\n\nEnsure resilient caching works offline.',
+      },
+    ];
+    writeFileSync(mockTranscript, rowsBi.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    const biRes = await runHook({ conversationId: 'conv-mode-bi', transcriptPath: mockTranscript });
+    assert.equal(biRes.status, 0, biRes.stderr);
+    const mdBi = JSON.parse(biRes.stdout).injectSteps[0].systemMessage.metadata.user_markdown;
+    assert.ok(mdBi.includes('🌐 思考双语'));
+    assert.ok(mdBi.includes('We need to orchestrate the fallback architecture cleanly.\n> ↳ 译文段1：'));
+    assert.ok(mdBi.includes('Ensure resilient caching works offline.\n> ↳ 译文段2：'));
+    assert.ok(mdBi.includes('⭐ **复现生词**：`orchestrate`'));
+
+    // 3. Translation-only mode with vocab/review sub-toggles disabled
+    updateSettings({
+      inlineTranslateEnabled: true,
+      inlineMode: 'translation',
+      inlineShowVocabHints: false,
+      inlineShowReviewHint: false,
+    });
+    const trRes = await runHook({ conversationId: 'conv-mode-tr', transcriptPath: mockTranscript });
+    assert.equal(trRes.status, 0, trRes.stderr);
+    const mdTr = JSON.parse(trRes.stdout).injectSteps[0].systemMessage.metadata.user_markdown;
+    assert.ok(mdTr.includes('🌐 思考译文'));
+    assert.ok(mdTr.includes('译文段1：'));
+    assert.ok(!mdTr.includes('We need to orchestrate'));
+    assert.ok(!mdTr.includes('↳'));
+    assert.ok(!mdTr.includes('⭐ **复现生词**'));
+    assert.ok(!mdTr.includes('💡 **高频词**'));
+    assert.ok(!mdTr.includes('⏰ 今日待复习'));
+    assert.ok(mdTr.includes('sidecar://think-vocab/panel/'));
+  } finally {
+    updateSettings(prevSettings);
+    await new Promise((r) => mockLlm.close(r));
   }
 });

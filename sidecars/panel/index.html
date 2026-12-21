@@ -36,10 +36,17 @@
               <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/>
             </svg>
           </button>
-          <button id="btn-inline-toggle" class="tv-pill-toggle" title="开关主聊天区思考后自动内联中文译文">
-            <span class="tv-dot"></span>
-            <span class="tv-pill-label">主聊译文</span>
-          </button>
+          <div id="inline-split-wrap" class="tv-inline-split">
+            <button id="btn-inline-toggle" type="button" class="tv-inline-split-main" title="一键开关主聊天流内联展示（记忆上次模式）">
+              <span class="tv-dot"></span>
+              <span class="tv-pill-label">主聊 双语</span>
+            </button>
+            <button id="btn-inline-menu" type="button" class="tv-inline-split-caret" title="选择主聊天流显示模式（原文 / 译文 / 原文+译文 / 关闭）" aria-haspopup="menu" aria-expanded="false" aria-label="切换主聊天流内联模式">
+              <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 4.5L6 7.5L9 4.5"/>
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -106,10 +113,20 @@
           </div>
         </div>
 
-        <div class="tv-reader-tip">
-          <span>💡 单击任意单词查词 · 划选短语翻译 · <strong>右键点击</strong>打开快捷翻译与收词菜单</span>
+        <div class="tv-home-lookup-row">
+          <form id="home-quick-lookup-form" class="tv-home-lookup-bar" title="文中也可直接单击查词、划选短语翻译或右键打开快捷菜单">
+            <span class="tv-lookup-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>
+              </svg>
+            </span>
+            <input id="home-quick-lookup-input" class="tv-home-lookup-input" type="search" placeholder="快查单词或短语（回车查词）…" autocomplete="off" spellcheck="false">
+            <button type="submit" class="tv-home-lookup-btn" data-i18n="quick_lookup_btn">查词</button>
+          </form>
           <span id="reader-status" class="tv-status-pill"></span>
         </div>
+
+        <section id="home-mini-review" class="tv-mini-review" aria-label="今日待复习快捷条" hidden></section>
 
         <div id="reader-stream" class="tv-reader-stream"></div>
       </section>
@@ -198,16 +215,37 @@
             </div>
           </div>
 
-          <div class="tv-card">
-            <h3 class="tv-card-title">主聊天流内联翻译（Hook）</h3>
-            <p class="tv-card-desc">每次 AI 完成英文思考后，自动在主聊天记录下方内联展示一段简洁中文译文（不占用模型 token，3.2 秒超时自动放行）。</p>
+          <div class="tv-card" id="card-inline-hook">
+            <h3 class="tv-card-title">主聊天流内联伴读（Hook）</h3>
+            <p class="tv-card-desc">每次 AI 完成英文思考后，自动在主聊天记录下方内联展示思考内容与轻量词汇提示（不占用模型 token，3.2 秒超时自动放行，随时可在面板顶部快捷切换）。</p>
             <div class="tv-setting-row">
-              <label for="set-inline-enabled">开启主聊天流内联中文译文</label>
+              <label for="set-inline-enabled">开启主聊天流内联展示</label>
               <input id="set-inline-enabled" type="checkbox" class="tv-switch">
             </div>
-            <div class="tv-setting-row">
-              <label for="set-inline-maxchars">单次内联最大翻译字符数</label>
-              <input id="set-inline-maxchars" type="number" min="300" max="10000" step="200" class="tv-input tv-input-sm">
+            <div id="set-inline-suboptions" class="tv-inline-suboptions">
+              <div class="tv-setting-row">
+                <label>主聊天流显示模式</label>
+                <div class="tv-segmented" id="set-inline-mode-seg" role="radiogroup" aria-label="主聊天流显示模式" data-selected-mode="bilingual">
+                  <button type="button" data-inline-mode="original">原文</button>
+                  <button type="button" data-inline-mode="translation">译文</button>
+                  <button type="button" data-inline-mode="bilingual" class="is-active">原文+译文</button>
+                </div>
+              </div>
+              <div class="tv-info-line tv-inline-mode-desc-row">
+                <span id="info-inline-mode-desc">逐段上下双语对照展示，无需点开宿主折叠块即可边读原文边核对译文（默认）。</span>
+              </div>
+              <div class="tv-setting-row">
+                <label for="set-inline-vocab-hints">附带复现生词与 AI 高频词速览</label>
+                <input id="set-inline-vocab-hints" type="checkbox" class="tv-switch">
+              </div>
+              <div class="tv-setting-row">
+                <label for="set-inline-review-hint">每会话首次附带今日待复习轻提醒</label>
+                <input id="set-inline-review-hint" type="checkbox" class="tv-switch">
+              </div>
+              <div class="tv-setting-row">
+                <label for="set-inline-maxchars">单次内联最大处理字符数</label>
+                <input id="set-inline-maxchars" type="number" min="300" max="10000" step="200" class="tv-input tv-input-sm">
+              </div>
             </div>
           </div>
 
@@ -407,6 +445,48 @@
       <button type="button" data-sel-action="save">⭐ 收藏</button>
       <button type="button" data-sel-action="speak">🔊 朗读</button>
       <button type="button" data-sel-action="explain">✨ 拆解</button>
+    </div>
+
+    <!-- Header Inline Mode Quick Picker Menu -->
+    <div id="inline-mode-menu" class="tv-inline-menu" role="menu" hidden>
+      <div class="tv-ctx-header">主聊天流内联模式（0 token）</div>
+      <button type="button" class="tv-inline-menu-item" data-inline-choice="bilingual" role="menuitemradio" aria-checked="false">
+        <span class="tv-inline-menu-check" aria-hidden="true"></span>
+        <span class="tv-inline-menu-text">
+          <strong>原文 + 译文</strong>
+          <small>逐段上下双语对照（默认）</small>
+        </span>
+      </button>
+      <button type="button" class="tv-inline-menu-item" data-inline-choice="translation" role="menuitemradio" aria-checked="false">
+        <span class="tv-inline-menu-check" aria-hidden="true"></span>
+        <span class="tv-inline-menu-text">
+          <strong>仅译文</strong>
+          <small>只展示目标语言译文</small>
+        </span>
+      </button>
+      <button type="button" class="tv-inline-menu-item" data-inline-choice="original" role="menuitemradio" aria-checked="false">
+        <span class="tv-inline-menu-check" aria-hidden="true"></span>
+        <span class="tv-inline-menu-text">
+          <strong>仅原文</strong>
+          <small>零延迟展开英文 + 离线词汇提示</small>
+        </span>
+      </button>
+      <button type="button" class="tv-inline-menu-item" data-inline-choice="off" role="menuitemradio" aria-checked="false">
+        <span class="tv-inline-menu-check" aria-hidden="true"></span>
+        <span class="tv-inline-menu-text">
+          <strong>关闭内联</strong>
+          <small>仅看宿主原生折叠思考</small>
+        </span>
+      </button>
+      <div class="tv-ctx-divider"></div>
+      <label class="tv-inline-menu-toggle">
+        <input id="menu-inline-vocab-hints" type="checkbox" class="tv-switch">
+        <span>附带复现生词与高频词速览</span>
+      </label>
+      <label class="tv-inline-menu-toggle">
+        <input id="menu-inline-review-hint" type="checkbox" class="tv-switch">
+        <span>每会话首次附带待复习轻提醒</span>
+      </label>
     </div>
 
     <!-- Custom Right-Click Context Menu -->

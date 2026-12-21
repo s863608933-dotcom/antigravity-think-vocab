@@ -24,7 +24,8 @@
 | **点击 / 划词 / 右键查词** | 单击任意英文单词、鼠标划选短语/句子、或 **右键点击** 弹出专属中文菜单，立即查看英/美音标、考纲标签（高中/CET4/CET6/考研/IELTS/TOEFL）、词态变化、词性释义与当前句语境译文。 |
 | **多语音朗读 & 整段连播** | 支持 5 档在线自然音色（有道美音/英音、Google 自然美/英/澳音）+ 本机系统全英文语音包枚举 + `0.75x ~ 1.25x` 语速调节；每段思考卡片顶部支持一键 **🔊 整段朗读**。 |
 | **生词本 & SM-2 背单词闭环** | 收藏生词自动绑定**真实 AI 思考原句与译文**；后续思考再遇到同词（含复数/过去式/进行时词形还原）自动按熟练度彩色高亮；内置 **SM-2 遗忘曲线闪卡认词**、**听音拼写测验**，支持 **Anki TSV / CSV / Markdown** 一键导出。 |
-| **主聊天流内联译文（可开关）** | 通过官方 `PostInvocation` Hook 与 `metadata.user_markdown` 在主聊天流内联输出中文译文，**不占用模型上下文 token**，3.2 秒超时保护绝不卡顿，右侧面板顶部一键开关。 |
+| **主聊天流三模式内联（0 token）** | 通过官方 `PostInvocation` Hook 与 `metadata.user_markdown` 在主聊天流自动内联展示（**不占用模型上下文 token**，3.2 秒超时保护）；支持独立开关与 **`原文` / `译文` / `原文+译文（默认逐段对照）`** 三模式切换，其中「原文」模式零网络延迟纯离线生效；同时自动附带本段**复现生词提示、离线高频词速览**及**每会话首次待复习轻提醒**。 |
+| **主界面轻量化快捷工作流** | 侧边栏顶部「主聊」分体胶囊一键开/关并切换三模式及辅助提示；「思考伴读」首页内置**单行极简查词框**（回车查词、`Shift+回车` 直收）与**迷你待复习胶囊条**（有到期词时自动浮现，支持就地翻卡并按 SM-2 打分，清零后自动隐藏）。 |
 | **主题实时跟随 Antigravity** | 原生绑定 Antigravity 宿主 CSS 变量并通过 `MutationObserver` + 亮度自动探测 + `color-mix()` 实现深色、浅色及任意自定义主题插件的实时无缝联动。 |
 | **多语言 & 零配置开箱即用** | 免费多引擎自动回退 + Windows 系统代理自动检测；支持切换目标译文语言（简中/繁中/日/韩/西/法）与面板界面语言；设置页预留自备大模型 API（DeepSeek / OpenAI / Gemini / 本地 Ollama）精翻与语法拆解入口。 |
 | **插件内一键软更新** | 自动检测 GitHub Releases 新版本并以轻量横幅 + 设置红点提醒，支持选择「立即更新并重启 / 稍后提醒 / 跳过此版本」；内置 Git 快速拉取 + 纯 Node 零依赖 Release ZIP 校验解压回退与失败自动回滚，更新后自动重启 Sidecar 生效，不影响生词本与本地配置。 |
@@ -51,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/s863608933-dotcom/antigravity-think
 
 ### 方式三：手动下载 ZIP 压缩包（无需 Git）
 
-1. 前往 [Releases 最新版本页面](https://github.com/s863608933-dotcom/antigravity-think-vocab/releases/latest)，下载 **`think-vocab-v1.1.0.zip`**。
+1. 前往 [Releases 最新版本页面](https://github.com/s863608933-dotcom/antigravity-think-vocab/releases/latest)，下载 **`think-vocab-v1.2.0.zip`**。
 2. 解压到 Antigravity 全局插件目录：
    - **Windows**：`%USERPROFILE%\.gemini\config\plugins\think-vocab`
    - **macOS / Linux**：`~/.gemini/config/plugins/think-vocab`

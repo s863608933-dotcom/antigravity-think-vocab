@@ -1,4 +1,4 @@
-import { CORE_VOCAB, isCoreHintWord, normalizeLemma } from '../../lib/core-vocab.mjs';
+import { CORE_VOCAB } from '../../lib/core-vocab.mjs';
 import { fetchPronunciationAudio, lookupTerm } from '../../lib/dictionary.mjs';
 import { getDataDir } from '../../lib/paths.mjs';
 import { detectSystemProxyUrl } from '../../lib/proxy-fetch.mjs';
@@ -33,6 +33,11 @@ import {
   getCachedUpdateStatus,
   getInstalledVersion,
 } from '../../lib/updater.mjs';
+import {
+  buildVocabLookupIndex,
+  extractCoreHintsForBlocks,
+  findVocabHitsInText,
+} from '../../lib/vocab-analyzer.mjs';
 
 export const API_ROUTES = Object.freeze([
   { path: '/api/bootstrap', method: 'GET' },
@@ -90,66 +95,20 @@ function computeVocabStats(items) {
   };
 }
 
-function buildVocabLookupIndex(items) {
-  const index = {};
-  const knownLemmas = new Set();
-  for (const it of items) {
-    const key = normalizeVocabKey(it.word);
-    const lemma = normalizeVocabKey(it.lemma || key);
-    if (key) {
-      knownLemmas.add(key);
-      index[key] = {
-        word: it.word,
-        lemma,
-        mastery: it.mastery || 'new',
-        meaning: it.meaning || '',
-        usphone: it.usphone || '',
-      };
-    }
-    if (lemma && !index[lemma]) {
-      knownLemmas.add(lemma);
-      index[lemma] = {
-        word: it.word,
-        lemma,
-        mastery: it.mastery || 'new',
-        meaning: it.meaning || '',
-        usphone: it.usphone || '',
-      };
-    }
-  }
-  return { index, knownLemmas };
-}
-
-function extractCoreHintsForBlocks(blocks, knownLemmas) {
-  const hints = {};
-  const re = /\b[A-Za-z][A-Za-z'-]{2,28}\b/g;
-  for (const block of blocks) {
-    let m;
-    while ((m = re.exec(block.thinking)) !== null) {
-      const raw = m[0].toLowerCase();
-      const lemma = normalizeLemma(raw, knownLemmas);
-      if (Object.prototype.hasOwnProperty.call(CORE_VOCAB, lemma) && isCoreHintWord(raw)) {
-        hints[raw] = { lemma, gloss: CORE_VOCAB[lemma] };
-        hints[lemma] = { lemma, gloss: CORE_VOCAB[lemma] };
-      }
-    }
-  }
-  return hints;
-}
-
-function findVocabHitsInBlock(text, vocabIndex, knownLemmas) {
-  const hits = new Map();
-  const re = /\b[A-Za-z][A-Za-z'-]{1,28}\b/g;
-  let m;
-  while ((m = re.exec(text)) !== null) {
-    const raw = m[0].toLowerCase();
-    const lemma = normalizeLemma(raw, knownLemmas);
-    const hit = vocabIndex[raw] || vocabIndex[lemma];
-    if (hit && !hits.has(hit.word)) {
-      hits.set(hit.word, hit);
-    }
-  }
-  return [...hits.values()];
+function buildDuePreview(items, limit = 20) {
+  return getDueVocabItems(items)
+    .slice(0, limit)
+    .map((it) => ({
+      word: it.word,
+      usphone: it.usphone || '',
+      ukphone: it.ukphone || '',
+      pos: it.pos || '',
+      meaning: it.meaning || '',
+      mastery: it.mastery || 'new',
+      exampleEn: it.examples?.[0]?.en || '',
+      exampleZh: it.examples?.[0]?.zh || '',
+      repetitions: it.sm2?.repetitions || 0,
+    }));
 }
 
 export async function dispatchApiRequest(pathname, method, params = {}, runtime = {}) {
@@ -208,6 +167,7 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
         activeConversationId,
         hostBound,
         vocabStats: computeVocabStats(vocab.items),
+        duePreview: buildDuePreview(vocab.items),
         cacheStats: getCacheStats(),
         detectedProxy: detectSystemProxyUrl(),
         coreVocabCount: Object.keys(CORE_VOCAB).length,
@@ -286,7 +246,7 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
         wordCount: block.wordCount,
         toolNames: block.toolNames,
         isMostlyChinese: isMostlyChinese(block.thinking),
-        vocabHits: findVocabHitsInBlock(block.thinking, vocabIndex, knownLemmas),
+        vocabHits: findVocabHitsInText(block.thinking, vocabIndex, knownLemmas),
         paragraphs: [],
       }));
 
@@ -313,6 +273,7 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
         vocabIndex,
         coreHints,
         vocabStats: computeVocabStats(vocab.items),
+        duePreview: buildDuePreview(vocab.items),
       });
     }
 
@@ -366,6 +327,7 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
         items: vocab.items,
         stats: computeVocabStats(vocab.items),
         dueWords: getDueVocabItems(vocab.items).map((it) => it.word),
+        duePreview: buildDuePreview(vocab.items),
       });
     }
 
@@ -376,6 +338,7 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
         item,
         created,
         stats: computeVocabStats(vocab.items),
+        duePreview: buildDuePreview(vocab.items),
       });
     }
 
@@ -385,7 +348,11 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
       const item = updateVocabItem(word, params);
       if (!item) return jsonResponse(404, { error: 'word not found' });
       const vocab = getVocabStore();
-      return jsonResponse(200, { item, stats: computeVocabStats(vocab.items) });
+      return jsonResponse(200, {
+        item,
+        stats: computeVocabStats(vocab.items),
+        duePreview: buildDuePreview(vocab.items),
+      });
     }
 
     if (pathname === '/api/vocab/delete' && upper === 'POST') {
@@ -393,7 +360,11 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
       if (!word) return jsonResponse(400, { error: 'word is required' });
       const deleted = deleteVocabItem(word);
       const vocab = getVocabStore();
-      return jsonResponse(200, { deleted, stats: computeVocabStats(vocab.items) });
+      return jsonResponse(200, {
+        deleted,
+        stats: computeVocabStats(vocab.items),
+        duePreview: buildDuePreview(vocab.items),
+      });
     }
 
     if (pathname === '/api/vocab/review' && upper === 'POST') {
@@ -411,6 +382,7 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
       return jsonResponse(200, {
         item: updated,
         stats: computeVocabStats(refreshed.items),
+        duePreview: buildDuePreview(refreshed.items),
       });
     }
 
