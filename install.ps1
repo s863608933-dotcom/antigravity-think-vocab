@@ -7,7 +7,7 @@
 $ErrorActionPreference = 'Stop'
 
 $RepoUrl = 'https://github.com/s863608933-dotcom/antigravity-think-vocab.git'
-$ZipUrl  = 'https://github.com/s863608933-dotcom/antigravity-think-vocab/releases/latest/download/think-vocab-v1.0.0.zip'
+$ZipUrl  = 'https://github.com/s863608933-dotcom/antigravity-think-vocab/releases/latest/download/think-vocab-v1.1.0.zip'
 $PluginsRoot = Join-Path $env:USERPROFILE '.gemini\config\plugins'
 $TargetDir   = Join-Path $PluginsRoot 'think-vocab'
 

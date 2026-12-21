@@ -17,7 +17,7 @@ A native, zero-dependency **Google Antigravity** plugin that translates English 
 
 ## Features
 
-- **Real-Time Bilingual Thinking Reader (`AUX_PANE`)**: Watches `transcript_full.jsonl` live, translates every English thinking paragraph right underneath while preserving inline code, fenced code blocks, URLs, and file paths verbatim.
+- **Real-Time Bilingual Thinking Reader (`AUX_PANE`)**: Follows the active window's conversation by default (switchable to all historical conversations in Settings) and renders thinking blocks in reverse chronological order (newest first, with a one-click toolbar sort toggle) while preserving inline code, fenced code blocks, URLs, and file paths verbatim.
 - **4 Reading Modes**: `Bilingual` (full translation below each paragraph), `Blur Study` (blurred translations — click to reveal paragraph-by-paragraph), `EN Only`, and `Translation Only`.
 - **Click, Drag-Select & Custom Right-Click Lookup**: Left-click any word, highlight any phrase, or right-click for an instant context menu with phonetics (US/UK), exam tags, inflections, definitions, and contextual sentence translation.
 - **Multi-Voice TTS & Paragraph Read-Aloud**: 5 online natural voices (`Youdao US/UK`, `Google en-US/en-GB/en-AU`) + OS/browser local English system voices, adjustable playback speed (`0.75x–1.25x`), and one-click full-block read-aloud.
@@ -25,6 +25,7 @@ A native, zero-dependency **Google Antigravity** plugin that translates English 
 - **Optional Main-Chat Inline Translation Hook**: Official `PostInvocation` hook renders concise translations via `metadata.user_markdown` with empty `systemMessage` (0 extra model tokens, 3.2s fail-open timeout, shared cache, one-click toggle).
 - **Dynamic Host Theme Sync**: Automatically mirrors Antigravity's Dark, Light, and custom color theme plugins in real time via host CSS variables, `MutationObserver`, luminance probing, and `color-mix()`.
 - **Multi-Language & Optional LLM Upgrade**: Works out-of-the-box with free multi-engine fallback and auto proxy detection; supports translating into Simplified Chinese, Traditional Chinese, Japanese, Korean, Spanish, or French, plus optional DeepSeek / OpenAI / Gemini / local Ollama API keys.
+- **In-Plugin Soft Auto-Update**: Automatically checks GitHub Releases with a dismissible update banner & Settings indicator (`Update & Restart`, `Remind Later`, or `Skip Version`); supports clean Git fast-path + zero-dependency pure-Node ZIP verification/rollback fallback and automatic Sidecar restart without touching your vocabulary data.
 
 ---
 
@@ -43,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/s863608933-dotcom/antigravity-think
 ```
 
 ### Manual ZIP Download (No Git Needed)
-1. Download **`think-vocab-v1.0.0.zip`** from the [Latest Release](https://github.com/s863608933-dotcom/antigravity-think-vocab/releases/latest).
+1. Download **`think-vocab-v1.1.0.zip`** from the [Latest Release](https://github.com/s863608933-dotcom/antigravity-think-vocab/releases/latest).
 2. Extract it directly into:
    - Windows: `%USERPROFILE%\.gemini\config\plugins\think-vocab`
    - macOS / Linux: `~/.gemini/config/plugins/think-vocab`

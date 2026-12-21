@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import { dirname, join } from 'node:path';
@@ -47,7 +48,7 @@ function getStandalonePort() {
   return 18421;
 }
 
-export function startStandaloneServer(port = getStandalonePort()) {
+export function startStandaloneServer(port = getStandalonePort(), { onRestart = null } = {}) {
   const server = http.createServer(async (req, res) => {
     try {
       const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
@@ -72,7 +73,12 @@ export function startStandaloneServer(port = getStandalonePort()) {
       if (pathname === '/preload.js' && method === 'GET') {
         // Standalone preview stub simulating Antigravity sidecar preload bridge
         const convFromQuery = urlObj.searchParams.get('conversationId') || '';
-        const stub = `window.sidecar = window.sidecar || { conversationId: ${JSON.stringify(convFromQuery)}, fetch: (u, init) => window.fetch(u, init) };`;
+        const stub = `(() => {
+  const fromPage = new URLSearchParams(window.location.search).get('conversationId') || '';
+  const initialCid = ${JSON.stringify(convFromQuery)} || fromPage;
+  window.sidecar = window.sidecar || { conversationId: initialCid, fetch: (u, init) => window.fetch(u, init) };
+  if (!window.sidecar.conversationId && initialCid) window.sidecar.conversationId = initialCid;
+})();`;
         res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', ...NO_STORE_HEADERS });
         res.end(stub);
         return;
@@ -95,7 +101,7 @@ export function startStandaloneServer(port = getStandalonePort()) {
           }
         }
         const params = parseQueryParams(req.url, bodyData);
-        const out = await dispatchApiRequest(pathname, method, params);
+        const out = await dispatchApiRequest(pathname, method, params, { onRestart });
         res.writeHead(out.status, { 'Content-Type': out.contentType, ...(out.headers || {}) });
         res.end(out.body);
         return;
@@ -149,12 +155,24 @@ async function startSidecarHost() {
       })
   );
 
+  let restartScheduled = false;
+  const scheduleSidecarRestart = () => {
+    if (restartScheduled) return;
+    restartScheduled = true;
+    setTimeout(() => {
+      // sidecar.json configures restart_policy: "always", so exiting lets Antigravity relaunch the updated plugin cleanly
+      process.exit(0);
+    }, 350);
+  };
+
   for (const route of API_ROUTES) {
     app.api(
       route.path,
       async (data, req) => {
         const params = parseQueryParams(req?.url || '', data);
-        const out = await dispatchApiRequest(route.path, route.method, params);
+        const out = await dispatchApiRequest(route.path, route.method, params, {
+          onRestart: scheduleSidecarRestart,
+        });
         return new Response(out.body, {
           status: out.status,
           contentType: out.contentType,
@@ -173,7 +191,37 @@ const isEntrypoint =
 
 if (isEntrypoint) {
   if (isStandaloneMode()) {
-    startStandaloneServer().then(({ url }) => {
+    let activeServer = null;
+    let restarting = false;
+    const restartStandalone = () => {
+      if (restarting) return;
+      restarting = true;
+      setTimeout(() => {
+        let spawned = false;
+        const doRespawn = () => {
+          if (spawned) return;
+          spawned = true;
+          const child = spawn(process.execPath, process.argv.slice(1), {
+            cwd: process.cwd(),
+            env: process.env,
+            detached: true,
+            stdio: 'inherit',
+            windowsHide: true,
+          });
+          child.unref();
+          process.exit(0);
+        };
+        if (activeServer) {
+          activeServer.close(doRespawn);
+          setTimeout(doRespawn, 600).unref();
+        } else {
+          doRespawn();
+        }
+      }, 350);
+    };
+
+    startStandaloneServer(getStandalonePort(), { onRestart: restartStandalone }).then(({ server, url }) => {
+      activeServer = server;
       console.log(`[think-vocab] standalone server listening at ${url}`);
     });
   } else {

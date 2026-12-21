@@ -14,13 +14,25 @@ import {
   updateVocabItem,
   upsertVocabItem,
 } from '../../lib/store.mjs';
-import { listRecentConversations, readThinkingBlocks } from '../../lib/transcript.mjs';
+import {
+  getConversationInfo,
+  listRecentConversations,
+  pickActiveConversation,
+  readThinkingBlocks,
+  sortThinkingBlocks,
+} from '../../lib/transcript.mjs';
 import {
   isMostlyChinese,
   testLlmConnection,
   translateParagraphs,
   translateSelection,
 } from '../../lib/translator.mjs';
+import {
+  applyPluginUpdate,
+  checkForUpdates,
+  getCachedUpdateStatus,
+  getInstalledVersion,
+} from '../../lib/updater.mjs';
 
 export const API_ROUTES = Object.freeze([
   { path: '/api/bootstrap', method: 'GET' },
@@ -38,6 +50,10 @@ export const API_ROUTES = Object.freeze([
   { path: '/api/settings', method: 'POST' },
   { path: '/api/settings/test-llm', method: 'POST' },
   { path: '/api/cache/clear', method: 'POST' },
+  { path: '/api/update/status', method: 'GET' },
+  { path: '/api/update/apply', method: 'POST' },
+  { path: '/api/update/skip', method: 'POST' },
+  { path: '/api/update/restart', method: 'POST' },
 ]);
 
 function jsonResponse(status, obj) {
@@ -136,42 +152,93 @@ function findVocabHitsInBlock(text, vocabIndex, knownLemmas) {
   return [...hits.values()];
 }
 
-export async function dispatchApiRequest(pathname, method, params = {}) {
+export async function dispatchApiRequest(pathname, method, params = {}, runtime = {}) {
   const upper = String(method || 'GET').toUpperCase();
   try {
     if (pathname === '/api/bootstrap' && upper === 'GET') {
       const settings = getSettings();
-      const conversations = await listRecentConversations(30);
+      const scope =
+        params.scope === 'all' || params.scope === 'current'
+          ? params.scope
+          : settings.conversationScope;
       const vocab = getVocabStore();
       const requestedCid = String(params.conversationId || '').trim();
-      const activeConversationId =
-        requestedCid ||
-        String(process.env.ANTIGRAVITY_CONVERSATION_ID || '').trim() ||
-        conversations[0]?.id ||
-        '';
+      const envCid = String(process.env.ANTIGRAVITY_CONVERSATION_ID || '').trim();
+      const hostCid = requestedCid || envCid;
+      const hostBound = Boolean(hostCid);
+
+      let conversations = [];
+      let currentConversation = null;
+      let activeConversationId = '';
+
+      if (scope === 'current') {
+        if (hostCid) {
+          currentConversation = await getConversationInfo(hostCid);
+          activeConversationId = hostCid;
+          conversations = currentConversation ? [currentConversation] : [];
+        } else {
+          const recent = await listRecentConversations(10);
+          currentConversation = pickActiveConversation(recent);
+          activeConversationId = currentConversation?.id || '';
+          conversations = currentConversation ? [currentConversation] : [];
+        }
+      } else {
+        conversations = await listRecentConversations(30);
+        if (hostCid) {
+          const existing = conversations.find((c) => c.id === hostCid);
+          if (existing) {
+            currentConversation = existing;
+          } else {
+            currentConversation = await getConversationInfo(hostCid);
+            if (currentConversation) {
+              conversations = [currentConversation, ...conversations];
+            }
+          }
+          activeConversationId = hostCid;
+        } else {
+          currentConversation = pickActiveConversation(conversations);
+          activeConversationId = currentConversation?.id || '';
+        }
+      }
 
       return jsonResponse(200, {
         settings,
         conversations,
+        currentConversation,
         activeConversationId,
+        hostBound,
         vocabStats: computeVocabStats(vocab.items),
         cacheStats: getCacheStats(),
         detectedProxy: detectSystemProxyUrl(),
         coreVocabCount: Object.keys(CORE_VOCAB).length,
         dataDir: getDataDir(),
+        currentVersion: getInstalledVersion(),
+        updateSummary: getCachedUpdateStatus({ settings }),
       });
     }
 
     if (pathname === '/api/thoughts' && upper === 'GET') {
       const settings = getSettings();
-      let cid = String(params.conversationId || '').trim();
+      const followActive = String(params.followActive ?? '0') === '1';
+      let cid = followActive ? '' : String(params.conversationId || '').trim();
+      let conversationMeta = null;
+
       if (!cid) {
         cid = String(process.env.ANTIGRAVITY_CONVERSATION_ID || '').trim();
       }
       if (!cid) {
-        const recent = await listRecentConversations(5);
-        cid = recent[0]?.id || '';
+        const recent = await listRecentConversations(10);
+        conversationMeta = pickActiveConversation(recent);
+        cid = conversationMeta?.id || '';
       }
+      if (cid && !conversationMeta) {
+        conversationMeta = await getConversationInfo(cid);
+      }
+
+      const sortOrder =
+        params.sort === 'asc' || params.sort === 'desc'
+          ? params.sort
+          : settings.thoughtSortOrder;
 
       const { filePath, mtimeMs, blocks } = readThinkingBlocks(cid);
       const shouldTranslate = String(params.translate ?? '1') !== '0';
@@ -232,13 +299,17 @@ export async function dispatchApiRequest(pathname, method, params = {}) {
         });
       }
 
+      const sortedBlocks = sortThinkingBlocks(enrichedBlocks, sortOrder);
+
       return jsonResponse(200, {
         conversationId: cid,
+        conversationMeta,
+        sortOrder,
         transcriptFound: Boolean(filePath),
         mtimeMs,
         engine,
         translationError,
-        blocks: enrichedBlocks,
+        blocks: sortedBlocks,
         vocabIndex,
         coreHints,
         vocabStats: computeVocabStats(vocab.items),
@@ -375,6 +446,46 @@ export async function dispatchApiRequest(pathname, method, params = {}) {
     if (pathname === '/api/cache/clear' && upper === 'POST') {
       clearTranslationCache();
       return jsonResponse(200, { ok: true, cacheStats: getCacheStats() });
+    }
+
+    if (pathname === '/api/update/status' && upper === 'GET') {
+      const settings = getSettings();
+      const shouldCheck = String(params.check ?? '0') === '1';
+      const force = String(params.force ?? '0') === '1';
+      const status =
+        shouldCheck || force
+          ? await checkForUpdates({ force, settings })
+          : getCachedUpdateStatus({ settings });
+      return jsonResponse(200, status);
+    }
+
+    if (pathname === '/api/update/skip' && upper === 'POST') {
+      const version = String(params.version ?? '').trim();
+      const settings = updateSettings({ skippedUpdateVersion: version });
+      return jsonResponse(200, getCachedUpdateStatus({ settings }));
+    }
+
+    if (pathname === '/api/update/apply' && upper === 'POST') {
+      const settings = getSettings();
+      const preferZip = Boolean(params.preferZip);
+      const result = await applyPluginUpdate({ settings, preferZip });
+      const canRestart = typeof runtime?.onRestart === 'function';
+      if (canRestart) {
+        runtime.onRestart({ reason: 'update', ...result });
+      }
+      return jsonResponse(200, { ...result, restarting: canRestart });
+    }
+
+    if (pathname === '/api/update/restart' && upper === 'POST') {
+      const canRestart = typeof runtime?.onRestart === 'function';
+      if (canRestart) {
+        runtime.onRestart({ reason: 'manual' });
+      }
+      return jsonResponse(200, {
+        ok: true,
+        currentVersion: getInstalledVersion(),
+        restarting: canRestart,
+      });
     }
 
     return jsonResponse(404, { error: `Unknown route: ${upper} ${pathname}` });

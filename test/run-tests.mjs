@@ -1,23 +1,37 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { deflateRawSync } from 'node:zlib';
 
 const OFFLINE_MODE = process.env.THINK_VOCAB_OFFLINE_TESTS === '1';
 
-// Isolate test storage so tests never pollute the user's real vocab or settings
+// Isolate test storage and host RPC env so tests never depend on live Antigravity sessions
 const TEMP_ROOT = mkdtempSync(join(tmpdir(), 'think-vocab-test-'));
 process.env.THINK_VOCAB_DATA_DIR = join(TEMP_ROOT, 'data');
 process.env.THINK_VOCAB_BRAIN_DIR = join(TEMP_ROOT, 'brain');
+delete process.env.ANTIGRAVITY_CONVERSATION_ID;
+delete process.env.ANTIGRAVITY_LS_ADDRESS;
+delete process.env.ANTIGRAVITY_CSRF_TOKEN;
 
 const { getOfflineGloss, isCoreHintWord, normalizeLemma } = await import('../lib/core-vocab.mjs');
 const { fetchPronunciationAudio, fetchPronunciationDataUrl, lookupTerm } = await import('../lib/dictionary.mjs');
 const { PLUGIN_ROOT } = await import('../lib/paths.mjs');
+const { smartFetch } = await import('../lib/proxy-fetch.mjs');
 const { calculateSm2, exportVocab } = await import('../lib/sm2.mjs');
-const { getSettings, updateSettings, upsertVocabItem } = await import('../lib/store.mjs');
-const { readThinkingBlocks } = await import('../lib/transcript.mjs');
+const { getSettings, normalizeSettings, updateSettings, upsertVocabItem } = await import('../lib/store.mjs');
+const { pickActiveConversation, readThinkingBlocks, sortThinkingBlocks } = await import('../lib/transcript.mjs');
+const {
+  compareSemver,
+  computeCrc32,
+  extractZipBuffer,
+  getInstalledVersion,
+  parseSemver,
+} = await import('../lib/updater.mjs');
 const {
   isMostlyChinese,
   protectCodeTokens,
@@ -197,6 +211,60 @@ test('transcript parser: extracts PLANNER_RESPONSE thinking blocks from transcri
   assert.deepEqual(parsed.blocks[0].toolNames, ['read_file']);
 });
 
+test('store & transcript: default conversationScope/thoughtSortOrder and stable block sorting', () => {
+  const defaults = getSettings();
+  assert.equal(defaults.conversationScope, 'current');
+  assert.equal(defaults.thoughtSortOrder, 'desc');
+
+  const invalidNormalized = normalizeSettings({
+    conversationScope: 'unknown',
+    thoughtSortOrder: 'random',
+  });
+  assert.equal(invalidNormalized.conversationScope, 'current');
+  assert.equal(invalidNormalized.thoughtSortOrder, 'desc');
+
+  const validNormalized = normalizeSettings({
+    conversationScope: 'all',
+    thoughtSortOrder: 'asc',
+  });
+  assert.equal(validNormalized.conversationScope, 'all');
+  assert.equal(validNormalized.thoughtSortOrder, 'asc');
+
+  const blocks = [
+    { stepIndex: 1, createdAt: '2026-01-01T10:00:00Z', paragraphs: [{ en: 'First' }, { en: 'Second' }] },
+    { stepIndex: 3, createdAt: '2026-01-01T10:00:05Z', paragraphs: [{ en: 'Third' }] },
+    { stepIndex: 5, createdAt: '2026-01-01T10:00:05Z', paragraphs: [{ en: 'Fifth' }] },
+  ];
+  const desc = sortThinkingBlocks(blocks, 'desc');
+  assert.deepEqual(
+    desc.map((b) => b.stepIndex),
+    [5, 3, 1]
+  );
+  // Paragraphs inside a block must remain in natural top-to-bottom reading order
+  assert.deepEqual(
+    desc[2].paragraphs.map((p) => p.en),
+    ['First', 'Second']
+  );
+
+  const asc = sortThinkingBlocks(blocks, 'asc');
+  assert.deepEqual(
+    asc.map((b) => b.stepIndex),
+    [1, 3, 5]
+  );
+
+  const noTsBlocks = [{ stepIndex: 2 }, { stepIndex: 7 }, { stepIndex: 4 }];
+  assert.deepEqual(
+    sortThinkingBlocks(noTsBlocks, 'desc').map((b) => b.stepIndex),
+    [7, 4, 2]
+  );
+
+  const active = pickActiveConversation([
+    { id: 'idle-newest', runState: 'RUN_STATE_IDLE' },
+    { id: 'running-conv', runState: 'RUN_STATE_RUNNING' },
+  ]);
+  assert.equal(active?.id, 'running-conv');
+});
+
 test('PostInvocation hook E2E: strict protojson output, dedup, toggle, and fail-open', () => {
   const hookScript = join(PLUGIN_ROOT, 'hooks', 'post-invocation-translate.mjs');
   const mockTranscript = join(TEMP_ROOT, 'mock-transcript.jsonl');
@@ -333,12 +401,14 @@ test('Sidecar standalone HTTP server E2E: static assets and full CRUD APIs', asy
     ).json();
     assert.equal(delRes.deleted, true);
 
-    const setRes = await (
+      const setRes = await (
       await fetch(`${url}/api/settings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           readingMode: 'blur',
+          conversationScope: 'all',
+          thoughtSortOrder: 'asc',
           accent: 'au',
           voiceEngine: 'google-au',
           speechRate: 0.9,
@@ -349,12 +419,16 @@ test('Sidecar standalone HTTP server E2E: static assets and full CRUD APIs', asy
       })
     ).json();
     assert.equal(setRes.settings.readingMode, 'blur');
+    assert.equal(setRes.settings.conversationScope, 'all');
+    assert.equal(setRes.settings.thoughtSortOrder, 'asc');
     assert.equal(setRes.settings.accent, 'au');
     assert.equal(setRes.settings.voiceEngine, 'google-au');
     assert.equal(setRes.settings.speechRate, 0.9);
     assert.equal(setRes.settings.themeMode, 'auto');
     assert.equal(setRes.settings.targetLang, 'zh-TW');
     assert.equal(getSettings().voiceEngine, 'google-au');
+    assert.equal(getSettings().conversationScope, 'all');
+    assert.equal(getSettings().thoughtSortOrder, 'asc');
 
     if (!OFFLINE_MODE) {
       const ttsMulti = await (
@@ -365,5 +439,446 @@ test('Sidecar standalone HTTP server E2E: static assets and full CRUD APIs', asy
     }
   } finally {
     await new Promise((r) => server.close(r));
+  }
+});
+
+test('Sidecar API E2E: current-window scope isolation and reverse-chronological thoughts', async () => {
+  const cidOld = 'aaaaaaaa-1111-2222-3333-444444444444';
+  const cidCurr = 'bbbbbbbb-1111-2222-3333-444444444444';
+  const cidBrandNew = 'cccccccc-1111-2222-3333-444444444444';
+
+  const writeMockTranscript = (cid, rows) => {
+    const logsDir = join(process.env.THINK_VOCAB_BRAIN_DIR, cid, '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    writeFileSync(
+      join(logsDir, 'transcript_full.jsonl'),
+      rows.map((r) => JSON.stringify(r)).join('\n') + '\n',
+      'utf8'
+    );
+  };
+
+  writeMockTranscript(cidOld, [
+    { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>Older historical chat</USER_REQUEST>' },
+    {
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-01-01T08:00:00Z',
+      thinking: 'Old chat thinking step.',
+    },
+  ]);
+
+  writeMockTranscript(cidCurr, [
+    { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>Current active window chat</USER_REQUEST>' },
+    {
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-01-01T10:00:00Z',
+      thinking: 'Para A1 first paragraph.\n\nPara A2 second paragraph.',
+    },
+    {
+      step_index: 3,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-01-01T10:00:10Z',
+      thinking: 'Middle thinking step.',
+    },
+    {
+      step_index: 5,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-01-01T10:00:20Z',
+      thinking: 'Newest thinking step.',
+    },
+  ]);
+
+  // Reset to new default preferences
+  updateSettings({ conversationScope: 'current', thoughtSortOrder: 'desc' });
+
+  const { server, url } = await startStandaloneServer(0);
+  try {
+    // 1. Default 'current' scope with host conversationId returns ONLY that single conversation
+    const bootCurr = await (await fetch(`${url}/api/bootstrap?conversationId=${cidCurr}`)).json();
+    assert.equal(bootCurr.settings.conversationScope, 'current');
+    assert.equal(bootCurr.settings.thoughtSortOrder, 'desc');
+    assert.equal(bootCurr.hostBound, true);
+    assert.equal(bootCurr.activeConversationId, cidCurr);
+    assert.equal(bootCurr.conversations.length, 1);
+    assert.equal(bootCurr.conversations[0].id, cidCurr);
+    assert.equal(bootCurr.currentConversation.title, 'Current active window chat');
+
+    // 2. Brand-new host conversation with no transcript yet stays locked (does NOT jump to older chats)
+    const bootNew = await (await fetch(`${url}/api/bootstrap?conversationId=${cidBrandNew}`)).json();
+    assert.equal(bootNew.hostBound, true);
+    assert.equal(bootNew.activeConversationId, cidBrandNew);
+    assert.equal(bootNew.conversations.length, 1);
+    assert.equal(bootNew.conversations[0].id, cidBrandNew);
+    assert.equal(bootNew.currentConversation.isFallbackTitle, true);
+
+    // 3. Default 'current' scope without host conversationId returns at most 1 active conversation
+    const bootFallback = await (await fetch(`${url}/api/bootstrap`)).json();
+    assert.equal(bootFallback.hostBound, false);
+    assert.equal(bootFallback.conversations.length, 1);
+
+    // 4. Default /api/thoughts returns blocks in reverse chronological order while preserving paragraph order
+    const thoughtsDesc = await (
+      await fetch(`${url}/api/thoughts?conversationId=${cidCurr}&translate=0`)
+    ).json();
+    assert.equal(thoughtsDesc.sortOrder, 'desc');
+    assert.equal(thoughtsDesc.conversationMeta.id, cidCurr);
+    assert.deepEqual(
+      thoughtsDesc.blocks.map((b) => b.stepIndex),
+      [5, 3, 1]
+    );
+    assert.deepEqual(
+      thoughtsDesc.blocks[2].paragraphs.map((p) => p.en),
+      ['Para A1 first paragraph.', 'Para A2 second paragraph.']
+    );
+
+    // 5. Switch settings to 'all' + 'asc' -> bootstrap exposes full history (+ current brand-new chat) and thoughts sort ascending
+    await fetch(`${url}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversationScope: 'all', thoughtSortOrder: 'asc' }),
+    });
+
+    const bootAll = await (await fetch(`${url}/api/bootstrap?conversationId=${cidBrandNew}`)).json();
+    assert.equal(bootAll.conversations.length >= 3, true);
+    assert.equal(bootAll.conversations[0].id, cidBrandNew);
+    assert.ok(bootAll.conversations.some((c) => c.id === cidCurr));
+    assert.ok(bootAll.conversations.some((c) => c.id === cidOld));
+
+    const thoughtsAsc = await (
+      await fetch(`${url}/api/thoughts?conversationId=${cidCurr}&translate=0`)
+    ).json();
+    assert.equal(thoughtsAsc.sortOrder, 'asc');
+    assert.deepEqual(
+      thoughtsAsc.blocks.map((b) => b.stepIndex),
+      [1, 3, 5]
+    );
+
+    // 6. Standalone /preload.js reads conversationId from page URL query as fallback
+    const preloadBody = await (await fetch(`${url}/preload.js`)).text();
+    assert.ok(preloadBody.includes('window.location.search'));
+  } finally {
+    updateSettings({ conversationScope: 'current', thoughtSortOrder: 'desc' });
+    await new Promise((r) => server.close(r));
+  }
+});
+
+function buildTestZipBuffer(entries) {
+  const localParts = [];
+  const cdParts = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const rawBuf = Buffer.isBuffer(entry.content)
+      ? entry.content
+      : Buffer.from(String(entry.content || ''), 'utf8');
+    const compress = entry.compress !== false;
+    const method = compress ? 8 : 0;
+    const compBuf = compress ? deflateRawSync(rawBuf) : rawBuf;
+    const crc = entry.corruptCrc ? (computeCrc32(rawBuf) ^ 0x12345678) >>> 0 : computeCrc32(rawBuf);
+
+    const lf = Buffer.alloc(30);
+    lf.writeUInt32LE(0x04034b50, 0);
+    lf.writeUInt16LE(20, 4);
+    lf.writeUInt16LE(0, 6);
+    lf.writeUInt16LE(method, 8);
+    lf.writeUInt16LE(0, 10);
+    lf.writeUInt16LE(0, 12);
+    lf.writeUInt32LE(crc, 14);
+    lf.writeUInt32LE(compBuf.length, 18);
+    lf.writeUInt32LE(rawBuf.length, 22);
+    lf.writeUInt16LE(nameBuf.length, 26);
+    lf.writeUInt16LE(0, 28);
+    localParts.push(lf, nameBuf, compBuf);
+
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(0, 8);
+    cd.writeUInt16LE(method, 10);
+    cd.writeUInt16LE(0, 12);
+    cd.writeUInt16LE(0, 14);
+    cd.writeUInt32LE(crc, 16);
+    cd.writeUInt32LE(compBuf.length, 20);
+    cd.writeUInt32LE(rawBuf.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt16LE(0, 30);
+    cd.writeUInt16LE(0, 32);
+    cd.writeUInt16LE(0, 34);
+    cd.writeUInt16LE(0, 36);
+    cd.writeUInt32LE(0, 38);
+    cd.writeUInt32LE(offset, 42);
+    cdParts.push(cd, nameBuf);
+
+    offset += lf.length + nameBuf.length + compBuf.length;
+  }
+
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+test('updater: SemVer comparison and zero-dependency ZIP extraction + security guards', () => {
+  assert.equal(parseSemver('v1.1.0')?.normalized, '1.1.0');
+  assert.equal(compareSemver('v1.10.0', 'v1.2.0'), 1);
+  assert.equal(compareSemver('1.1.0', '1.1.0-rc.1'), 1);
+  assert.equal(compareSemver('1.0.0', '1.1.0'), -1);
+
+  const validZip = buildTestZipBuffer([
+    { name: 'think-vocab-v9.0.0/plugin.json', content: '{"name":"think-vocab","version":"9.0.0"}', compress: true },
+    { name: 'think-vocab-v9.0.0/README.txt', content: 'Hello stored entry', compress: false },
+  ]);
+  const outDir = join(TEMP_ROOT, 'zip-extract-ok');
+  const extracted = extractZipBuffer(validZip, outDir);
+  assert.equal(extracted.fileCount, 2);
+  assert.equal(getInstalledVersion(extracted.contentRoot), '9.0.0');
+  assert.equal(readFileSync(join(extracted.contentRoot, 'README.txt'), 'utf8'), 'Hello stored entry');
+
+  // Zip-Slip path traversal must be rejected
+  const traversalZip = buildTestZipBuffer([
+    { name: '../escaped.txt', content: 'malicious' },
+  ]);
+  assert.throws(
+    () => extractZipBuffer(traversalZip, join(TEMP_ROOT, 'zip-extract-evil')),
+    /Path traversal/i
+  );
+
+  // CRC-32 mismatch must be rejected
+  const badCrcZip = buildTestZipBuffer([
+    { name: 'plugin.json', content: '{"version":"1.0.0"}', corruptCrc: true },
+  ]);
+  assert.throws(
+    () => extractZipBuffer(badCrcZip, join(TEMP_ROOT, 'zip-extract-badcrc')),
+    /CRC-32/i
+  );
+});
+
+test('proxy-fetch: follows HTTP 302 redirects cleanly through HTTP proxy mode', async () => {
+  const targetServer = http.createServer((req, res) => {
+    if (req.url === '/start') {
+      res.writeHead(302, { Location: '/final' });
+      res.end();
+      return;
+    }
+    if (req.url === '/final') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('redirect-ok');
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const proxyServer = http.createServer((req, res) => {
+    const dest = new URL(req.url);
+    const fwd = http.request(
+      {
+        hostname: dest.hostname,
+        port: dest.port,
+        path: `${dest.pathname}${dest.search}`,
+        method: req.method,
+        headers: req.headers,
+      },
+      (up) => {
+        res.writeHead(up.statusCode || 502, up.headers);
+        up.pipe(res);
+      }
+    );
+    fwd.on('error', () => {
+      res.writeHead(502);
+      res.end();
+    });
+    req.pipe(fwd);
+  });
+
+  await new Promise((r) => targetServer.listen(0, '127.0.0.1', r));
+  await new Promise((r) => proxyServer.listen(0, '127.0.0.1', r));
+  try {
+    const targetPort = targetServer.address().port;
+    const proxyPort = proxyServer.address().port;
+    const res = await smartFetch(
+      `http://127.0.0.1:${targetPort}/start`,
+      { method: 'GET' },
+      { timeoutMs: 4000, proxy: { mode: 'custom', url: `http://127.0.0.1:${proxyPort}` } }
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.text(), 'redirect-ok');
+  } finally {
+    await new Promise((r) => proxyServer.close(r));
+    await new Promise((r) => targetServer.close(r));
+  }
+});
+
+test('Soft-update E2E: check, skip, SHA-256 verified 302 ZIP apply, restart callback, and corrupt bundle protection', async () => {
+  const fakePluginRoot = join(TEMP_ROOT, 'fake-plugin-root');
+  mkdirSync(join(fakePluginRoot, 'sidecars', 'panel'), { recursive: true });
+  mkdirSync(join(fakePluginRoot, 'lib'), { recursive: true });
+  const writeFakePluginFiles = (root, version, marker) => {
+    writeFileSync(
+      join(root, 'plugin.json'),
+      JSON.stringify({ name: 'think-vocab', version, repository: 'https://github.com/demo/think-vocab.git' }),
+      'utf8'
+    );
+    writeFileSync(join(root, 'hooks.json'), '{}', 'utf8');
+    writeFileSync(join(root, 'sidecars', 'panel', 'sidecar.json'), '{"has_web_ui":true}', 'utf8');
+    writeFileSync(join(root, 'sidecars', 'panel', 'main.mjs'), `// ${marker}\n`, 'utf8');
+    writeFileSync(join(root, 'sidecars', 'panel', 'api-router.mjs'), `// ${marker}\n`, 'utf8');
+    writeFileSync(join(root, 'sidecars', 'panel', 'app.js'), `// ${marker}\n`, 'utf8');
+    writeFileSync(join(root, 'sidecars', 'panel', 'index.html'), `<!-- ${marker} -->`, 'utf8');
+    writeFileSync(join(root, 'lib', 'store.mjs'), `// ${marker}\n`, 'utf8');
+  };
+  writeFakePluginFiles(fakePluginRoot, '1.1.0', 'old-v1.1.0');
+
+  const validReleaseZip = buildTestZipBuffer([
+    { name: 'plugin.json', content: JSON.stringify({ name: 'think-vocab', version: '9.9.9' }) },
+    { name: 'hooks.json', content: '{}' },
+    { name: 'sidecars/panel/sidecar.json', content: '{"has_web_ui":true}' },
+    { name: 'sidecars/panel/main.mjs', content: '// upgraded-v9.9.9\n' },
+    { name: 'sidecars/panel/api-router.mjs', content: '// upgraded-v9.9.9\n' },
+    { name: 'sidecars/panel/app.js', content: '// upgraded-v9.9.9\n' },
+    { name: 'sidecars/panel/index.html', content: '<!-- upgraded-v9.9.9 -->' },
+    { name: 'lib/store.mjs', content: '// upgraded-v9.9.9\n' },
+  ]);
+  const validSha256 = createHash('sha256').update(validReleaseZip).digest('hex');
+
+  const brokenReleaseZip = buildTestZipBuffer([
+    { name: 'plugin.json', content: '{invalid-json' },
+  ]);
+  let serveBroken = false;
+
+  const mockGh = http.createServer((req, res) => {
+    const port = mockGh.address().port;
+    if (req.url === '/repos/demo/think-vocab/releases/latest') {
+      const buf = serveBroken ? brokenReleaseZip : validReleaseZip;
+      const sha = createHash('sha256').update(buf).digest('hex');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          tag_name: 'v9.9.9',
+          name: 'v9.9.9 — Test Release',
+          body: '- New soft update engine',
+          html_url: 'https://github.com/demo/think-vocab/releases/tag/v9.9.9',
+          published_at: '2026-12-21T06:00:00Z',
+          assets: [
+            {
+              name: 'think-vocab-v9.9.9.zip',
+              size: buf.length,
+              digest: `sha256:${serveBroken ? sha : validSha256}`,
+              browser_download_url: `http://127.0.0.1:${port}/download/v9.9.9`,
+            },
+          ],
+        })
+      );
+      return;
+    }
+    if (req.url === '/download/v9.9.9') {
+      res.writeHead(302, { Location: `http://127.0.0.1:${port}/cdn/think-vocab-v9.9.9.zip` });
+      res.end();
+      return;
+    }
+    if (req.url === '/cdn/think-vocab-v9.9.9.zip') {
+      const buf = serveBroken ? brokenReleaseZip : validReleaseZip;
+      res.writeHead(200, { 'Content-Type': 'application/zip' });
+      res.end(buf);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((r) => mockGh.listen(0, '127.0.0.1', r));
+  const mockPort = mockGh.address().port;
+
+  const prevRoot = process.env.THINK_VOCAB_PLUGIN_ROOT;
+  const prevApiBase = process.env.THINK_VOCAB_UPDATE_API_BASE;
+  const prevForceZip = process.env.THINK_VOCAB_FORCE_ZIP_UPDATE;
+  process.env.THINK_VOCAB_PLUGIN_ROOT = fakePluginRoot;
+  process.env.THINK_VOCAB_UPDATE_API_BASE = `http://127.0.0.1:${mockPort}`;
+  process.env.THINK_VOCAB_FORCE_ZIP_UPDATE = '1';
+
+  const restartEvents = [];
+  const { server, url } = await startStandaloneServer(0, {
+    onRestart: (info) => restartEvents.push(info),
+  });
+
+  try {
+    // 1. Check detects new version 9.9.9
+    const st1 = await (await fetch(`${url}/api/update/status?check=1&force=1`)).json();
+    assert.equal(st1.currentVersion, '1.1.0');
+    assert.equal(st1.latestVersion, '9.9.9');
+    assert.equal(st1.hasUpdate, true);
+    assert.equal(st1.shouldPrompt, true);
+    assert.equal(st1.assetSha256, validSha256);
+
+    // 2. Skip persists and suppresses prompt
+    const skipped = await (
+      await fetch(`${url}/api/update/skip`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: '9.9.9' }),
+      })
+    ).json();
+    assert.equal(skipped.isSkipped, true);
+    assert.equal(skipped.shouldPrompt, false);
+
+    // 3. Broken bundle is rejected cleanly and leaves original files completely untouched
+    serveBroken = true;
+    const badApplyRes = await fetch(`${url}/api/update/apply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preferZip: true }),
+    });
+    assert.equal(badApplyRes.status, 500);
+    assert.equal(getInstalledVersion(fakePluginRoot), '1.1.0');
+    assert.equal(readFileSync(join(fakePluginRoot, 'sidecars', 'panel', 'app.js'), 'utf8'), '// old-v1.1.0\n');
+    assert.equal(restartEvents.length, 0);
+
+    // 4. Valid bundle downloads through 302 redirect, passes SHA-256 & manifest check, overwrites files, and triggers restart
+    serveBroken = false;
+    const goodApply = await (
+      await fetch(`${url}/api/update/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preferZip: true }),
+      })
+    ).json();
+    assert.equal(goodApply.ok, true);
+    assert.equal(goodApply.method, 'zip');
+    assert.equal(goodApply.previousVersion, '1.1.0');
+    assert.equal(goodApply.newVersion, '9.9.9');
+    assert.equal(goodApply.restarting, true);
+    assert.equal(getInstalledVersion(fakePluginRoot), '9.9.9');
+    assert.equal(readFileSync(join(fakePluginRoot, 'sidecars', 'panel', 'app.js'), 'utf8'), '// upgraded-v9.9.9\n');
+    assert.equal(restartEvents.length, 1);
+    assert.equal(restartEvents[0].newVersion, '9.9.9');
+
+    // 5. Manual restart route invokes onRestart
+    const restartRes = await (
+      await fetch(`${url}/api/update/restart`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    ).json();
+    assert.equal(restartRes.ok, true);
+    assert.equal(restartRes.restarting, true);
+    assert.equal(restartEvents.length, 2);
+  } finally {
+    if (prevRoot === undefined) delete process.env.THINK_VOCAB_PLUGIN_ROOT;
+    else process.env.THINK_VOCAB_PLUGIN_ROOT = prevRoot;
+    if (prevApiBase === undefined) delete process.env.THINK_VOCAB_UPDATE_API_BASE;
+    else process.env.THINK_VOCAB_UPDATE_API_BASE = prevApiBase;
+    if (prevForceZip === undefined) delete process.env.THINK_VOCAB_FORCE_ZIP_UPDATE;
+    else process.env.THINK_VOCAB_FORCE_ZIP_UPDATE = prevForceZip;
+    updateSettings({ skippedUpdateVersion: '' });
+    await new Promise((r) => server.close(r));
+    await new Promise((r) => mockGh.close(r));
   }
 });

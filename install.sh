@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_URL="https://github.com/s863608933-dotcom/antigravity-think-vocab.git"
-ZIP_URL="https://github.com/s863608933-dotcom/antigravity-think-vocab/releases/latest/download/think-vocab-v1.0.0.zip"
+ZIP_URL="https://github.com/s863608933-dotcom/antigravity-think-vocab/releases/latest/download/think-vocab-v1.1.0.zip"
 PLUGINS_ROOT="${HOME}/.gemini/config/plugins"
 TARGET_DIR="${PLUGINS_ROOT}/think-vocab"
 

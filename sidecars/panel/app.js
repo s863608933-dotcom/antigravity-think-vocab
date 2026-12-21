@@ -10,6 +10,10 @@
       inlineTranslateEnabled: true,
       inlineMaxChars: 2400,
       readingMode: 'bilingual',
+      conversationScope: 'current',
+      thoughtSortOrder: 'desc',
+      autoCheckUpdates: true,
+      skippedUpdateVersion: '',
       showCoreHints: true,
       themeMode: 'auto',
       uiLang: 'auto',
@@ -24,9 +28,14 @@
       proxy: { mode: 'auto', url: '' },
     },
     conversations: [],
-    conversationId: (typeof window !== 'undefined' && window.sidecar?.conversationId) || '',
+    currentConversation: null,
+    hostBound: false,
+    lastHostCid: '',
+    hostMessageConversationId: '',
+    conversationId: '',
     thoughts: {
       mtimeMs: 0,
+      sortOrder: 'desc',
       blocks: [],
       vocabIndex: {},
       coreHints: {},
@@ -77,6 +86,30 @@
     readingStepIndex: null,
     readingAbortToken: 0,
     hostThemeInfo: { scheme: 'dark', hasNativeHost: false, sig: '' },
+    update: {
+      currentVersion: '',
+      latestVersion: '',
+      tagName: '',
+      releaseName: '',
+      releaseNotes: '',
+      releaseUrl: '',
+      publishedAt: '',
+      installMode: 'zip',
+      hasUpdate: false,
+      isSkipped: false,
+      shouldPrompt: false,
+      lastCheckedAt: 0,
+      lastUpdatedAt: 0,
+      lastUpdateMethod: '',
+      lastError: '',
+      checking: false,
+      applying: false,
+      restarting: false,
+      progressText: '',
+      reloadTimedOut: false,
+      sessionDismissed: false,
+      notesExpanded: false,
+    },
   };
 
   // -------------------------------------------------------------------------
@@ -94,6 +127,9 @@
       mode_zh: '仅译文',
       btn_hints: '高频词提示',
       btn_retranslate: '重译',
+      sort_desc: '↓ 最新优先',
+      sort_asc: '↑ 最早优先',
+      current_conv_fallback: '当前对话',
       inline_on: '主聊译文 开',
       inline_off: '主聊译文 关',
       speak_block: '🔊 朗读',
@@ -110,6 +146,9 @@
       mode_zh: '僅譯文',
       btn_hints: '高頻詞提示',
       btn_retranslate: '重譯',
+      sort_desc: '↓ 最新優先',
+      sort_asc: '↑ 最早優先',
+      current_conv_fallback: '目前對話',
       inline_on: '主聊譯文 開',
       inline_off: '主聊譯文 關',
       speak_block: '🔊 朗讀',
@@ -126,6 +165,9 @@
       mode_zh: 'Trans Only',
       btn_hints: 'Key Hints',
       btn_retranslate: 'Re-translate',
+      sort_desc: '↓ Newest',
+      sort_asc: '↑ Oldest',
+      current_conv_fallback: 'Current Chat',
       inline_on: 'Inline ON',
       inline_off: 'Inline OFF',
       speak_block: '🔊 Listen',
@@ -733,6 +775,18 @@
     const hintsBtn = $('#btn-hints-toggle');
     if (hintsBtn) hintsBtn.classList.toggle('is-active', Boolean(state.settings.showCoreHints));
 
+    const sortBtn = $('#btn-sort-toggle');
+    if (sortBtn) {
+      const isDesc = (state.settings.thoughtSortOrder || 'desc') !== 'asc';
+      sortBtn.textContent = isDesc ? t('sort_desc') : t('sort_asc');
+      sortBtn.classList.toggle('is-active', isDesc);
+      sortBtn.title = isDesc
+        ? '当前：时间倒序（最新思考在前），点击切为正序'
+        : '当前：时间正序（从最早步骤开始），点击切为倒序';
+    }
+
+    renderConversationHeader();
+
     const stream = $('#reader-stream');
     if (stream) {
       stream.classList.remove('tv-mode-bilingual', 'tv-mode-blur', 'tv-mode-en', 'tv-mode-zh');
@@ -740,20 +794,95 @@
     }
   }
 
-  function renderConversationSelect() {
+  function detectHostConversationId() {
+    if (typeof window === 'undefined') return '';
+    try {
+      const fromSidecar =
+        (typeof window.sidecar?.conversationId === 'string' && window.sidecar.conversationId.trim()) ||
+        (typeof window.sidecar?.getConversationId === 'function' &&
+          String(window.sidecar.getConversationId() || '').trim()) ||
+        (typeof window.sidecar?.context?.conversationId === 'string' &&
+          window.sidecar.context.conversationId.trim()) ||
+        '';
+      if (fromSidecar) return fromSidecar;
+    } catch {
+      // ignore
+    }
+    try {
+      const fromQuery = new URLSearchParams(window.location.search).get('conversationId') || '';
+      if (fromQuery.trim()) return fromQuery.trim();
+    } catch {
+      // ignore
+    }
+    return state.hostMessageConversationId || '';
+  }
+
+  function sortBlocksForDisplay(blocks, order = state.settings.thoughtSortOrder || 'desc') {
+    const list = Array.isArray(blocks) ? [...blocks] : [];
+    const dir = order === 'asc' ? 1 : -1;
+    list.sort((a, b) => {
+      const ta = Date.parse(a?.createdAt || '');
+      const tb = Date.parse(b?.createdAt || '');
+      if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) {
+        return (ta - tb) * dir;
+      }
+      return ((a?.stepIndex ?? 0) - (b?.stepIndex ?? 0)) * dir;
+    });
+    return list;
+  }
+
+  function renderConversationHeader() {
     const sel = $('#conv-select');
-    if (!sel) return;
-    if (!state.conversations.length) {
-      sel.innerHTML = '<option value="">暂无本地对话记录</option>';
+    const badge = $('#conv-current-badge');
+    const titleEl = $('#conv-current-title');
+    const scope = state.settings.conversationScope === 'all' ? 'all' : 'current';
+
+    if (scope === 'current') {
+      if (sel) sel.hidden = true;
+      if (badge) {
+        badge.hidden = false;
+        const meta =
+          state.currentConversation ||
+          state.conversations.find((c) => c.id === state.conversationId) ||
+          state.conversations[0] ||
+          null;
+        const isRunning = meta?.runState === 'RUN_STATE_RUNNING';
+        badge.classList.toggle('is-running', isRunning);
+        const displayTitle =
+          meta && meta.title && !meta.isFallbackTitle ? meta.title : t('current_conv_fallback');
+        if (titleEl) titleEl.textContent = displayTitle;
+        const tipPrefix = state.hostBound ? '跟随当前窗口对话' : '自动跟随活跃对话';
+        badge.title = `${tipPrefix}：${displayTitle}${isRunning ? '（运行中）' : ''}`;
+      }
       return;
     }
-    sel.innerHTML = state.conversations
-      .map((c) => {
-        const running = c.runState === 'RUN_STATE_RUNNING' ? '● ' : '';
-        const selected = c.id === state.conversationId ? ' selected' : '';
-        return `<option value="${escapeHtml(c.id)}"${selected}>${escapeHtml(running + c.title)}</option>`;
-      })
-      .join('');
+
+    if (badge) badge.hidden = true;
+    if (!sel) return;
+    sel.hidden = false;
+    if (!state.conversations.length) {
+      if (sel.dataset.sig !== 'empty') {
+        sel.innerHTML = '<option value="">暂无本地对话记录</option>';
+        sel.dataset.sig = 'empty';
+      }
+      return;
+    }
+    const sig =
+      `${state.conversationId}|` +
+      state.conversations
+        .map((c) => `${c.id}:${c.runState}:${c.isFallbackTitle ? '1' : '0'}:${c.title}`)
+        .join('|');
+    if (sel.dataset.sig !== sig) {
+      sel.innerHTML = state.conversations
+        .map((c) => {
+          const running = c.runState === 'RUN_STATE_RUNNING' ? '● ' : '';
+          const selected = c.id === state.conversationId ? ' selected' : '';
+          const label = c.isFallbackTitle ? t('current_conv_fallback') : c.title;
+          return `<option value="${escapeHtml(c.id)}"${selected}>${escapeHtml(running + label)}</option>`;
+        })
+        .join('');
+      sel.dataset.sig = sig;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -779,17 +908,22 @@
     }
 
     if (!blocks.length) {
+      const hintText =
+        state.settings.conversationScope === 'all'
+          ? '在左侧向 Antigravity 发送消息后，这里会实时同步英文思考过程与中文全量翻译。你也可以在顶部下拉框切换查看历史会话。'
+          : '在左侧向 Antigravity 发送消息后，这里会实时同步当前窗口对话的英文思考过程与中文全量翻译。如需切换查看全部历史会话，可在「设置」中调整对话显示范围。';
       container.innerHTML = `
         <div class="tv-empty">
           <div class="tv-empty-title">当前会话还没有检测到思考过程</div>
-          <div>在左侧向 Antigravity 发送消息后，这里会实时同步英文思考过程与中文全量翻译。你也可以在顶部下拉框切换查看历史会话。</div>
+          <div>${hintText}</div>
         </div>
       `;
       return;
     }
 
     const isBlur = state.settings.readingMode === 'blur';
-    const html = blocks
+    const orderedBlocks = sortBlocksForDisplay(blocks, state.settings.thoughtSortOrder);
+    const html = orderedBlocks
       .map((block) => {
         const vocabHitHtml =
           block.vocabHits && block.vocabHits.length
@@ -1173,6 +1307,10 @@
   // -------------------------------------------------------------------------
   function renderSettingsForm() {
     const s = state.settings;
+    $('#set-conversation-scope').value = s.conversationScope === 'all' ? 'all' : 'current';
+    $('#set-thought-sort').value = s.thoughtSortOrder === 'asc' ? 'asc' : 'desc';
+    const autoCheckEl = $('#set-auto-check-updates');
+    if (autoCheckEl) autoCheckEl.checked = s.autoCheckUpdates !== false;
     $('#set-inline-enabled').checked = Boolean(s.inlineTranslateEnabled);
     $('#set-inline-maxchars').value = String(s.inlineMaxChars || 2400);
     $('#set-theme-mode').value = s.themeMode || 'auto';
@@ -1196,6 +1334,287 @@
     $('#set-proxy-url').value = s.proxy?.url || '';
     $('#custom-proxy-field').hidden = (s.proxy?.mode || 'auto') !== 'custom';
     syncHostTheme();
+    renderUpdateUI();
+  }
+
+  // -------------------------------------------------------------------------
+  // Plugin Soft-Update UI & Auto-Restart Reconnect Loop
+  // -------------------------------------------------------------------------
+  function applyUpdateStatePayload(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    const u = state.update;
+    const prevLatest = u.latestVersion;
+    if (payload.currentVersion) u.currentVersion = payload.currentVersion;
+    if (typeof payload.latestVersion === 'string') u.latestVersion = payload.latestVersion;
+    if (typeof payload.tagName === 'string') u.tagName = payload.tagName;
+    if (typeof payload.releaseName === 'string') u.releaseName = payload.releaseName;
+    if (typeof payload.releaseNotes === 'string') u.releaseNotes = payload.releaseNotes;
+    if (typeof payload.releaseUrl === 'string') u.releaseUrl = payload.releaseUrl;
+    if (typeof payload.publishedAt === 'string') u.publishedAt = payload.publishedAt;
+    if (typeof payload.installMode === 'string') u.installMode = payload.installMode;
+    if (typeof payload.hasUpdate === 'boolean') u.hasUpdate = payload.hasUpdate;
+    if (typeof payload.isSkipped === 'boolean') u.isSkipped = payload.isSkipped;
+    if (typeof payload.shouldPrompt === 'boolean') u.shouldPrompt = payload.shouldPrompt;
+    if (Number.isFinite(payload.lastCheckedAt)) u.lastCheckedAt = payload.lastCheckedAt;
+    if (Number.isFinite(payload.lastUpdatedAt)) u.lastUpdatedAt = payload.lastUpdatedAt;
+    if (typeof payload.lastUpdateMethod === 'string') u.lastUpdateMethod = payload.lastUpdateMethod;
+    if (typeof payload.lastError === 'string') u.lastError = payload.lastError;
+    if (typeof payload.skippedUpdateVersion === 'string') {
+      state.settings.skippedUpdateVersion = payload.skippedUpdateVersion;
+    }
+    if (prevLatest && u.latestVersion && prevLatest !== u.latestVersion) {
+      u.sessionDismissed = false;
+    }
+  }
+
+  function formatCheckTime(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+
+  function renderUpdateUI() {
+    const u = state.update;
+    const busy = u.applying || u.restarting;
+
+    const dot = $('#badge-update');
+    if (dot) {
+      dot.hidden = !(u.hasUpdate && !u.isSkipped);
+    }
+
+    const banner = $('#update-banner');
+    if (banner) {
+      const showBanner =
+        busy || u.reloadTimedOut || (u.hasUpdate && !u.isSkipped && !u.sessionDismissed);
+      banner.hidden = !showBanner;
+      if (showBanner) {
+        const titleEl = $('#update-banner-title');
+        const verEl = $('#update-banner-ver');
+        const toggleBtn = $('#btn-update-notes-toggle');
+        const notesEl = $('#update-banner-notes');
+        const progEl = $('#update-banner-progress');
+        const actEl = $('#update-banner-actions');
+
+        if (titleEl) {
+          titleEl.textContent = u.latestVersion
+            ? `发现新版本 v${u.latestVersion}`
+            : '思译伴读插件更新';
+        }
+        if (verEl) {
+          verEl.textContent = u.currentVersion ? `（当前 v${u.currentVersion}）` : '';
+        }
+
+        const hasNotes = Boolean(u.releaseNotes && u.releaseNotes.trim());
+        if (toggleBtn) {
+          toggleBtn.hidden = !hasNotes || busy;
+          toggleBtn.textContent = u.notesExpanded ? '收起说明' : '查看说明';
+        }
+        if (notesEl) {
+          notesEl.hidden = !(hasNotes && u.notesExpanded && !busy);
+          if (hasNotes) notesEl.textContent = u.releaseNotes;
+        }
+
+        if (progEl) {
+          const showProg = Boolean(u.progressText) && (busy || u.reloadTimedOut);
+          progEl.hidden = !showProg;
+          if (showProg) {
+            progEl.innerHTML = u.reloadTimedOut
+              ? `<span>${escapeHtml(u.progressText)}</span><button type="button" class="tv-btn-primary tv-btn-sm" id="btn-force-reload">立即刷新面板</button>`
+              : `<span>${escapeHtml(u.progressText)}</span>`;
+            $('#btn-force-reload')?.addEventListener('click', () => window.location.reload());
+          }
+        }
+        if (actEl) {
+          actEl.hidden = busy || u.reloadTimedOut;
+        }
+      }
+    }
+
+    // Settings card sync
+    const curVerEl = $('#info-current-ver');
+    if (curVerEl) curVerEl.textContent = u.currentVersion ? `v${u.currentVersion}` : 'v-';
+
+    const modeEl = $('#info-install-mode');
+    if (modeEl) modeEl.textContent = u.installMode === 'git' ? 'Git 仓库' : '独立安装包';
+
+    const statusEl = $('#info-update-status');
+    if (statusEl) {
+      if (u.checking) {
+        statusEl.textContent = '正在检查 GitHub 最新版本…';
+      } else if (u.applying) {
+        statusEl.textContent = u.progressText || '正在下载并应用更新…';
+      } else if (u.restarting) {
+        statusEl.textContent = u.progressText || '正在重启插件服务…';
+      } else if (u.hasUpdate) {
+        const skipTag = u.isSkipped ? '（已忽略横幅提醒）' : '';
+        statusEl.textContent = `发现可更新版本：v${u.latestVersion}${skipTag}`;
+      } else if (u.lastError) {
+        statusEl.textContent = `检查失败：${u.lastError}`;
+      } else if (u.lastCheckedAt) {
+        statusEl.textContent = `已是最新版本（上次检查 ${formatCheckTime(u.lastCheckedAt)}）`;
+      } else {
+        statusEl.textContent = '尚未检查更新';
+      }
+    }
+
+    const releaseLink = $('#link-release-page');
+    if (releaseLink) {
+      const safeUrl = /^https?:\/\//i.test(u.releaseUrl || '') ? u.releaseUrl : '';
+      releaseLink.hidden = !safeUrl;
+      if (safeUrl) releaseLink.href = safeUrl;
+    }
+
+    const setNotes = $('#settings-update-notes');
+    if (setNotes) {
+      const showSetNotes = Boolean(u.hasUpdate && u.releaseNotes && u.releaseNotes.trim());
+      setNotes.hidden = !showSetNotes;
+      if (showSetNotes) setNotes.textContent = u.releaseNotes;
+    }
+
+    const btnCheck = $('#btn-check-update');
+    if (btnCheck) btnCheck.disabled = u.checking || busy;
+
+    const btnSetUpdate = $('#btn-settings-update-now');
+    if (btnSetUpdate) {
+      btnSetUpdate.hidden = !u.hasUpdate;
+      btnSetUpdate.disabled = busy;
+    }
+
+    const btnRestart = $('#btn-restart-plugin');
+    if (btnRestart) btnRestart.disabled = busy;
+  }
+
+  async function checkForUpdates({ force = false, silent = false } = {}) {
+    if (state.update.checking || state.update.applying || state.update.restarting) return;
+    state.update.checking = true;
+    renderUpdateUI();
+    try {
+      const data = await apiFetch('/api/update/status', {
+        query: { check: '1', force: force ? '1' : '0' },
+      });
+      state.update.checking = false;
+      applyUpdateStatePayload(data);
+      if (force && state.update.hasUpdate) {
+        state.update.sessionDismissed = false;
+      }
+      renderUpdateUI();
+      if (!silent) {
+        if (state.update.lastError && !state.update.latestVersion) {
+          showToast(`检查更新失败：${state.update.lastError}`);
+        } else if (state.update.hasUpdate) {
+          showToast(`发现新版本 v${state.update.latestVersion}`);
+        } else {
+          showToast(`当前已是最新版本 v${state.update.currentVersion}`);
+        }
+      }
+    } catch (err) {
+      state.update.checking = false;
+      state.update.lastError = err.message;
+      renderUpdateUI();
+      if (!silent) showToast(`检查更新失败：${err.message}`);
+    }
+  }
+
+  async function waitForRestartAndReload(targetVersion = '') {
+    state.update.restarting = true;
+    state.update.reloadTimedOut = false;
+    state.update.progressText = '插件服务正在重启，等待自动重连…';
+    renderUpdateUI();
+    clearInterval(state.pollTimer);
+
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    await sleep(900);
+
+    for (let attempt = 1; attempt <= 18; attempt += 1) {
+      try {
+        const res = await apiFetch('/api/update/status');
+        if (res && res.currentVersion) {
+          const versionMatched = !targetVersion || res.currentVersion === targetVersion;
+          if (versionMatched || attempt >= 3) {
+            state.update.progressText = targetVersion
+              ? `已更新至 v${res.currentVersion}，正在刷新面板…`
+              : '插件已重启就绪，正在刷新面板…';
+            renderUpdateUI();
+            await sleep(260);
+            window.location.reload();
+            return;
+          }
+        }
+      } catch {
+        // Sidecar is still restarting; keep waiting
+      }
+      await sleep(800);
+    }
+
+    state.update.restarting = false;
+    state.update.applying = false;
+    state.update.reloadTimedOut = true;
+    state.update.progressText =
+      '等待自动重连超时：请点击「立即刷新面板」，或在插件管理页重新启用思译伴读。';
+    renderUpdateUI();
+    startPolling();
+  }
+
+  async function triggerPluginUpdate() {
+    if (state.update.applying || state.update.restarting) return;
+    state.update.applying = true;
+    state.update.sessionDismissed = false;
+    state.update.reloadTimedOut = false;
+    state.update.lastError = '';
+    state.update.progressText = '正在下载并校验更新文件，请稍候…';
+    renderUpdateUI();
+
+    try {
+      const res = await apiFetch('/api/update/apply', { method: 'POST', body: {} });
+      const methodLabel = res.method === 'git' ? 'Git 快速更新' : 'Release 安装包更新';
+      state.update.applying = false;
+      state.update.currentVersion = res.newVersion || state.update.currentVersion;
+      state.update.progressText = `更新完成（${methodLabel} → v${res.newVersion}），正在重启插件…`;
+      renderUpdateUI();
+
+      if (res.manifestChanged) {
+        showToast(`已更新至 v${res.newVersion}（含清单变更，如未生效请刷新客户端）`, 3600);
+      } else {
+        showToast(`已更新至 v${res.newVersion}，正在自动重启插件`);
+      }
+
+      if (res.restarting) {
+        await waitForRestartAndReload(res.newVersion);
+      } else {
+        await loadBootstrap();
+        renderUpdateUI();
+      }
+    } catch (err) {
+      state.update.applying = false;
+      state.update.restarting = false;
+      state.update.progressText = '';
+      state.update.lastError = err.message;
+      renderUpdateUI();
+      showToast(`更新失败：${err.message}`, 3600);
+    }
+  }
+
+  async function triggerPluginRestart() {
+    if (state.update.applying || state.update.restarting) return;
+    state.update.sessionDismissed = false;
+    state.update.reloadTimedOut = false;
+    state.update.progressText = '正在重启思译伴读插件…';
+    renderUpdateUI();
+    try {
+      const res = await apiFetch('/api/update/restart', { method: 'POST', body: {} });
+      if (res.restarting) {
+        await waitForRestartAndReload('');
+      } else {
+        state.update.progressText = '';
+        renderUpdateUI();
+        showToast('当前环境未配置自动重启，请手动重启进程');
+      }
+    } catch (err) {
+      state.update.progressText = '';
+      renderUpdateUI();
+      showToast(`重启失败：${err.message}`);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1445,13 +1864,25 @@
   // -------------------------------------------------------------------------
   // Data Loading & Polling
   // -------------------------------------------------------------------------
-  async function loadBootstrap() {
+  async function loadBootstrap({ resetSelection = false } = {}) {
+    const hostCid = detectHostConversationId();
+    if (hostCid) state.lastHostCid = hostCid;
     const data = await apiFetch('/api/bootstrap', {
-      query: { conversationId: state.conversationId },
+      query: { conversationId: hostCid || '' },
     });
     state.settings = data.settings;
     state.conversations = data.conversations || [];
-    if (!state.conversationId || !state.conversations.some((c) => c.id === state.conversationId)) {
+    state.currentConversation = data.currentConversation || null;
+    state.hostBound = Boolean(data.hostBound);
+
+    const scope = state.settings.conversationScope === 'all' ? 'all' : 'current';
+    if (scope === 'current') {
+      state.conversationId = hostCid || data.activeConversationId || state.conversations[0]?.id || '';
+    } else if (
+      resetSelection ||
+      !state.conversationId ||
+      !state.conversations.some((c) => c.id === state.conversationId)
+    ) {
       state.conversationId = data.activeConversationId || state.conversations[0]?.id || '';
     }
     state.vocab.stats = data.vocabStats || state.vocab.stats;
@@ -1460,14 +1891,22 @@
     $('#info-cache-count').textContent = String(data.cacheStats?.count || 0);
     $('#info-data-dir').textContent = data.dataDir || '';
 
-    renderConversationSelect();
+    if (data.currentVersion) state.update.currentVersion = data.currentVersion;
+    if (data.updateSummary) applyUpdateStatePayload(data.updateSummary);
+
+    renderConversationHeader();
     renderSettingsForm();
     renderHeaderState();
+    renderUpdateUI();
   }
 
   async function loadThoughts({ force = false, silent = false } = {}) {
     if (state.isLoadingThoughts) return;
-    if (!state.conversationId) {
+    const scope = state.settings.conversationScope === 'all' ? 'all' : 'current';
+    const hostCid = detectHostConversationId();
+    const followActive = scope === 'current' && !hostCid;
+
+    if (!state.conversationId && !followActive) {
       renderReader();
       return;
     }
@@ -1484,19 +1923,40 @@
     try {
       const data = await apiFetch('/api/thoughts', {
         query: {
-          conversationId: state.conversationId,
+          conversationId: followActive ? '' : state.conversationId,
+          followActive: followActive ? '1' : '0',
+          sort: state.settings.thoughtSortOrder === 'asc' ? 'asc' : 'desc',
           translate: state.settings.readingMode === 'en' ? '0' : '1',
           force: force ? '1' : '0',
         },
       });
+
+      const resolvedCid = String(data.conversationId || '').trim();
+      const conversationSwitched = Boolean(resolvedCid && resolvedCid !== state.conversationId);
+      if (conversationSwitched) {
+        state.conversationId = resolvedCid;
+        state.revealedBlurKeys.clear();
+      }
+      if (data.conversationMeta) {
+        state.currentConversation = data.conversationMeta;
+        if (scope === 'current') {
+          state.conversations = [data.conversationMeta];
+        }
+      }
+
+      const prevOrder = state.thoughts.sortOrder || '';
+      const nextOrder = data.sortOrder || state.settings.thoughtSortOrder || 'desc';
       const changed =
         force ||
+        conversationSwitched ||
+        prevOrder !== nextOrder ||
         data.mtimeMs !== state.thoughts.mtimeMs ||
         data.blocks.length !== state.thoughts.blocks.length ||
         !silent;
 
       state.thoughts = {
         mtimeMs: data.mtimeMs || 0,
+        sortOrder: nextOrder,
         blocks: data.blocks || [],
         vocabIndex: data.vocabIndex || {},
         coreHints: data.coreHints || {},
@@ -1505,6 +1965,7 @@
       };
       if (data.vocabStats) state.vocab.stats = data.vocabStats;
       state.isLoadingThoughts = false;
+      renderConversationHeader();
       if (changed) renderReader();
     } catch (err) {
       state.isLoadingThoughts = false;
@@ -1524,17 +1985,43 @@
     renderHeaderState();
   }
 
+  async function syncHostConversationIfNeeded() {
+    const hostCid = detectHostConversationId();
+    if (!hostCid) return false;
+    const scope = state.settings.conversationScope === 'all' ? 'all' : 'current';
+    const hostChanged = hostCid !== state.lastHostCid;
+    const shouldFollow = scope === 'current' ? hostCid !== state.conversationId : hostChanged;
+
+    if (hostChanged) state.lastHostCid = hostCid;
+    if (!shouldFollow) return false;
+
+    state.conversationId = hostCid;
+    state.revealedBlurKeys.clear();
+    await loadBootstrap();
+    await loadThoughts({ silent: false });
+    return true;
+  }
+
+  function initHostConversationListener() {
+    window.addEventListener('message', (ev) => {
+      const payload = ev?.data;
+      if (!payload || typeof payload !== 'object') return;
+      const incoming =
+        (typeof payload.conversationId === 'string' && payload.conversationId.trim()) ||
+        (typeof payload.context?.conversationId === 'string' && payload.context.conversationId.trim()) ||
+        (typeof payload.params?.conversationId === 'string' && payload.params.conversationId.trim()) ||
+        '';
+      if (incoming && incoming !== state.hostMessageConversationId) {
+        state.hostMessageConversationId = incoming;
+        syncHostConversationIfNeeded();
+      }
+    });
+  }
+
   function startPolling() {
     clearInterval(state.pollTimer);
     state.pollTimer = setInterval(async () => {
-      // Follow host conversation switch automatically if Antigravity updates window.sidecar.conversationId
-      const hostCid = typeof window !== 'undefined' ? window.sidecar?.conversationId || '' : '';
-      if (hostCid && hostCid !== state.conversationId) {
-        state.conversationId = hostCid;
-        renderConversationSelect();
-        await loadThoughts({ silent: false });
-        return;
-      }
+      if (await syncHostConversationIfNeeded()) return;
       if (state.activeTab === 'reader' && !document.hidden) {
         await loadThoughts({ silent: true });
       }
@@ -1623,6 +2110,26 @@
           await loadThoughts({ silent: false });
         }
       });
+    });
+
+    // Thought sort order quick toggle
+    $('#btn-sort-toggle')?.addEventListener('click', async () => {
+      const nextOrder = state.settings.thoughtSortOrder === 'asc' ? 'desc' : 'asc';
+      state.settings.thoughtSortOrder = nextOrder;
+      renderReader();
+      renderSettingsForm();
+      try {
+        const res = await apiFetch('/api/settings', {
+          method: 'POST',
+          body: { thoughtSortOrder: nextOrder },
+        });
+        state.settings = res.settings;
+        renderHeaderState();
+        renderSettingsForm();
+        showToast(nextOrder === 'desc' ? '已切换为时间倒序（最新在前）' : '已切换为时间正序（最早在前）');
+      } catch (err) {
+        showToast(`保存排序设置失败：${err.message}`);
+      }
     });
 
     // High-frequency core hints toggle
@@ -1975,8 +2482,13 @@
 
     $('#btn-save-settings')?.addEventListener('click', async () => {
       try {
+        const prevScope = state.settings.conversationScope;
+        const prevSortOrder = state.settings.thoughtSortOrder;
         const prevTargetLang = state.settings.targetLang;
         const patch = {
+          conversationScope: $('#set-conversation-scope').value,
+          thoughtSortOrder: $('#set-thought-sort').value,
+          autoCheckUpdates: $('#set-auto-check-updates') ? $('#set-auto-check-updates').checked : true,
           inlineTranslateEnabled: $('#set-inline-enabled').checked,
           inlineMaxChars: Number($('#set-inline-maxchars').value) || 2400,
           themeMode: $('#set-theme-mode').value,
@@ -2006,8 +2518,13 @@
         renderHeaderState();
         $('#settings-save-msg').textContent = '✓ 已保存并即时生效';
         showToast('设置已保存');
-        if (prevTargetLang !== state.settings.targetLang) {
+        if (prevScope !== state.settings.conversationScope) {
+          await loadBootstrap({ resetSelection: state.settings.conversationScope === 'current' });
           await loadThoughts({ force: false, silent: false });
+        } else if (prevTargetLang !== state.settings.targetLang) {
+          await loadThoughts({ force: false, silent: false });
+        } else if (prevSortOrder !== state.settings.thoughtSortOrder) {
+          renderReader();
         }
       } catch (err) {
         $('#settings-save-msg').textContent = `保存失败：${err.message}`;
@@ -2038,6 +2555,51 @@
       $('#info-cache-count').textContent = String(res.cacheStats?.count || 0);
       showToast('翻译缓存已清空');
     });
+
+    // Soft-update banner & settings actions
+    $('#btn-update-notes-toggle')?.addEventListener('click', () => {
+      state.update.notesExpanded = !state.update.notesExpanded;
+      renderUpdateUI();
+    });
+
+    $('#btn-update-now')?.addEventListener('click', () => {
+      triggerPluginUpdate();
+    });
+
+    $('#btn-update-later')?.addEventListener('click', () => {
+      state.update.sessionDismissed = true;
+      renderUpdateUI();
+    });
+
+    $('#btn-update-skip')?.addEventListener('click', async () => {
+      const ver = state.update.latestVersion;
+      if (!ver) return;
+      try {
+        const res = await apiFetch('/api/update/skip', {
+          method: 'POST',
+          body: { version: ver },
+        });
+        applyUpdateStatePayload(res);
+        renderUpdateUI();
+        showToast(`已跳过 v${ver} 提醒，后续有更新版本时再提示`);
+      } catch (err) {
+        showToast(`保存忽略设置失败：${err.message}`);
+      }
+    });
+
+    $('#btn-check-update')?.addEventListener('click', async () => {
+      const msgEl = $('#settings-update-msg');
+      if (msgEl) msgEl.textContent = '';
+      await checkForUpdates({ force: true, silent: false });
+    });
+
+    $('#btn-settings-update-now')?.addEventListener('click', () => {
+      triggerPluginUpdate();
+    });
+
+    $('#btn-restart-plugin')?.addEventListener('click', () => {
+      triggerPluginRestart();
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -2045,12 +2607,18 @@
   // -------------------------------------------------------------------------
   async function boot() {
     initHostThemeSync();
+    initHostConversationListener();
+    state.lastHostCid = detectHostConversationId();
+    state.conversationId = state.lastHostCid;
     bindEvents();
     try {
       await loadBootstrap();
       syncHostTheme();
       await loadThoughts({ silent: false });
       startPolling();
+      if (state.settings.autoCheckUpdates !== false) {
+        checkForUpdates({ force: false, silent: true });
+      }
     } catch (err) {
       showToast(`初始化异常：${err.message}`);
     }
