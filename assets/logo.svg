@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="tvBg" x1="14" y1="14" x2="114" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="tvAccent" x1="66" y1="62" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#F97316"/>
+    </linearGradient>
+  </defs>
+  <!-- 10% safe margin outer rounded card -->
+  <rect x="13" y="13" width="102" height="102" rx="26" fill="url(#tvBg)"/>
+  <!-- Subtle inner border -->
+  <rect x="14.5" y="14.5" width="99" height="99" rx="24.5" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="2"/>
+  <!-- Open book / thought bubble base -->
+  <path d="M32 39C32 34.5817 35.5817 31 40 31H73C77.4183 31 81 34.5817 81 39V63C81 67.4183 77.4183 71 73 71H49L37 81V71H40C35.5817 71 32 67.4183 32 63V39Z" fill="#FFFFFF" fill-opacity="0.96"/>
+  <!-- Letter A for English -->
+  <path d="M46.5 60L53.5 41H58.2L65.2 60H60.6L59.2 55.8H52.5L51.1 60H46.5ZM53.7 52.3H58L55.85 45.7L53.7 52.3Z" fill="#2563EB"/>
+  <!-- Floating Chinese badge card -->
+  <rect x="61" y="57" width="42" height="42" rx="13" fill="url(#tvAccent)" stroke="#FFFFFF" stroke-width="3"/>
+  <!-- Stylized 文 character -->
+  <path d="M82 67.5V71M71.5 72.5H92.5M76 72.5C77.2 78.2 80.2 83.2 88.5 87.2M87.8 72.5C86.2 78.6 82.4 83.8 73.5 87.5" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

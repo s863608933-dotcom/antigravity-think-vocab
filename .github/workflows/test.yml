@@ -1,0 +1,31 @@
+name: Test ThinkVocab Plugin
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check JS/MJS syntax and JSON manifests
+        shell: bash
+        run: |
+          for f in $(find . -type f \( -name "*.mjs" -o -name "*.js" \) -not -path "./.git/*"); do
+            node --check "$f"
+          done
+          node -e "for (const f of ['plugin.json','hooks.json','sidecars/panel/sidecar.json']) JSON.parse(require('fs').readFileSync(f,'utf8')); console.log('All JSON manifests valid');"
+      - name: Run offline unit & integration tests
+        shell: bash
+        env:
+          THINK_VOCAB_OFFLINE_TESTS: '1'
+        run: node --test test/run-tests.mjs

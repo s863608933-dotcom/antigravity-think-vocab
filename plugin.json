@@ -1,0 +1,21 @@
+{
+  "name": "think-vocab",
+  "displayName": "思译伴读 · ThinkVocab",
+  "version": "1.0.0",
+  "description": "实时将 Antigravity 英文思考过程翻译成中文（支持右侧双语伴读、遮罩盲读、点击/划词/右键查词发音、多语音朗读、宿主主题同步、主聊天流内联译文与 SM-2 生词本背单词）。",
+  "author": {
+    "name": "s863608933-dotcom",
+    "url": "https://github.com/s863608933-dotcom"
+  },
+  "homepage": "https://github.com/s863608933-dotcom/antigravity-think-vocab",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/s863608933-dotcom/antigravity-think-vocab.git"
+  },
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开思译伴读面板，查看当前对话的中英双语思考过程",
+    "抽查我生词本里今天待复习的英文单词",
+    "总结我最近收藏的高频 AI 思考生词和例句"
+  ]
+}

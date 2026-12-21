@@ -1,0 +1,69 @@
+# ThinkVocab · Bilingual AI Thinking Companion for Antigravity
+
+[简体中文](./README.md) | **English**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Antigravity Plugin](https://img.shields.io/badge/Google%20Antigravity-Native%20Plugin-6366f1.svg)](https://antigravity.google)
+[![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](https://nodejs.org)
+[![Zero Dependencies](https://img.shields.io/badge/npm%20dependencies-0-10b981.svg)](#)
+
+A native, zero-dependency **Google Antigravity** plugin that translates English AI thinking chains (`PLANNER_RESPONSE.thinking`) in real time while helping you learn English vocabulary naturally — with paragraph-under full translation, click/select/right-click dictionary lookup, multi-voice TTS read-aloud, SM-2 spaced-repetition flashcards, and live Antigravity theme synchronization.
+
+<p align="center">
+  <img src="./docs/preview-dark.png" alt="ThinkVocab Sidecar Preview" width="440" />
+</p>
+
+---
+
+## Features
+
+- **Real-Time Bilingual Thinking Reader (`AUX_PANE`)**: Watches `transcript_full.jsonl` live, translates every English thinking paragraph right underneath while preserving inline code, fenced code blocks, URLs, and file paths verbatim.
+- **4 Reading Modes**: `Bilingual` (full translation below each paragraph), `Blur Study` (blurred translations — click to reveal paragraph-by-paragraph), `EN Only`, and `Translation Only`.
+- **Click, Drag-Select & Custom Right-Click Lookup**: Left-click any word, highlight any phrase, or right-click for an instant context menu with phonetics (US/UK), exam tags, inflections, definitions, and contextual sentence translation.
+- **Multi-Voice TTS & Paragraph Read-Aloud**: 5 online natural voices (`Youdao US/UK`, `Google en-US/en-GB/en-AU`) + OS/browser local English system voices, adjustable playback speed (`0.75x–1.25x`), and one-click full-block read-aloud.
+- **Vocabulary Book & SM-2 Spaced Repetition**: Automatically captures the exact AI thinking sentence as context, color-highlights saved words (including inflections via lemma matching) in future thinking chains, and provides **Flashcard Review**, **Audio Dictation/Spelling Quiz**, plus **Anki TSV / CSV / Markdown** export.
+- **Optional Main-Chat Inline Translation Hook**: Official `PostInvocation` hook renders concise translations via `metadata.user_markdown` with empty `systemMessage` (0 extra model tokens, 3.2s fail-open timeout, shared cache, one-click toggle).
+- **Dynamic Host Theme Sync**: Automatically mirrors Antigravity's Dark, Light, and custom color theme plugins in real time via host CSS variables, `MutationObserver`, luminance probing, and `color-mix()`.
+- **Multi-Language & Optional LLM Upgrade**: Works out-of-the-box with free multi-engine fallback and auto proxy detection; supports translating into Simplified Chinese, Traditional Chinese, Japanese, Korean, Spanish, or French, plus optional DeepSeek / OpenAI / Gemini / local Ollama API keys.
+
+---
+
+## Quick Install
+
+> **Requirements**: Google Antigravity and Node.js `v20+` (zero npm packages required).
+
+### Windows (PowerShell)
+```powershell
+irm https://raw.githubusercontent.com/s863608933-dotcom/antigravity-think-vocab/main/install.ps1 | iex
+```
+
+### macOS / Linux
+```bash
+curl -fsSL https://raw.githubusercontent.com/s863608933-dotcom/antigravity-think-vocab/main/install.sh | bash
+```
+
+### Manual ZIP Download (No Git Needed)
+1. Download **`think-vocab-v1.0.0.zip`** from the [Latest Release](https://github.com/s863608933-dotcom/antigravity-think-vocab/releases/latest).
+2. Extract it directly into:
+   - Windows: `%USERPROFILE%\.gemini\config\plugins\think-vocab`
+   - macOS / Linux: `~/.gemini/config/plugins/think-vocab`
+3. Refresh or restart Antigravity, then click **`+`** in the right-hand auxiliary pane and open **思译伴读**.
+
+---
+
+## Local Development & Tests
+
+```bash
+# Offline unit & integration tests
+THINK_VOCAB_OFFLINE_TESTS=1 node --test test/run-tests.mjs
+
+# Full live test suite
+node --test test/run-tests.mjs
+
+# Standalone local browser preview
+node sidecars/panel/main.mjs --standalone --port 18421
+```
+
+## License
+
+[MIT](./LICENSE)

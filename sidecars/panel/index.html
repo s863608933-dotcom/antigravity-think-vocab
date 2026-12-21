@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>思译伴读 · ThinkVocab</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="tv-shell">
+    <!-- Sticky Header -->
+    <header class="tv-header">
+      <div class="tv-header-top">
+        <div class="tv-brand">
+          <span class="tv-logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fill-opacity="0.16"/>
+              <path d="M6.5 16L9.5 8H11.5L14.5 16H12.7L12.1 14.2H8.9L8.3 16H6.5ZM9.4 12.7H11.6L10.5 9.6L9.4 12.7Z" fill="currentColor"/>
+              <circle cx="17.5" cy="15.5" r="3" fill="#f59e0b"/>
+            </svg>
+          </span>
+          <span class="tv-brand-title">思译伴读</span>
+        </div>
+
+        <div class="tv-header-controls">
+          <select id="conv-select" class="tv-select" title="切换对话会话" aria-label="切换对话会话">
+            <option value="">加载会话中…</option>
+          </select>
+          <button id="btn-refresh" class="tv-icon-btn" title="立即刷新并同步思考过程" aria-label="刷新">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/>
+            </svg>
+          </button>
+          <button id="btn-inline-toggle" class="tv-pill-toggle" title="开关主聊天区思考后自动内联中文译文">
+            <span class="tv-dot"></span>
+            <span class="tv-pill-label">主聊译文</span>
+          </button>
+        </div>
+      </div>
+
+      <nav class="tv-tabs" role="tablist">
+        <button class="tv-tab is-active" data-tab="reader" role="tab" aria-selected="true">
+          <span data-i18n="tab_reader">思考伴读</span>
+        </button>
+        <button class="tv-tab" data-tab="vocab" role="tab" aria-selected="false">
+          <span data-i18n="tab_vocab">生词本</span>
+          <span id="badge-vocab" class="tv-badge">0</span>
+        </button>
+        <button class="tv-tab" data-tab="review" role="tab" aria-selected="false">
+          <span data-i18n="tab_review">复习测验</span>
+          <span id="badge-due" class="tv-badge tv-badge-warn" hidden>0</span>
+        </button>
+        <button class="tv-tab" data-tab="settings" role="tab" aria-selected="false">
+          <span data-i18n="tab_settings">设置</span>
+        </button>
+      </nav>
+    </header>
+
+    <!-- Main Content Views -->
+    <main class="tv-main">
+      <!-- TAB 1: READER -->
+      <section id="view-reader" class="tv-view is-active" role="tabpanel">
+        <div class="tv-subbar">
+          <div class="tv-segmented" id="mode-segmented" role="group" aria-label="阅读模式">
+            <button data-mode="bilingual" data-i18n="mode_bilingual" class="is-active" title="每段英文下方直接显示全量译文">全量对照</button>
+            <button data-mode="blur" data-i18n="mode_blur" title="译文默认高斯模糊遮罩，先读英文、点击揭晓">遮罩盲读</button>
+            <button data-mode="en" data-i18n="mode_en" title="仅显示英文思考原文">仅英文</button>
+            <button data-mode="zh" data-i18n="mode_zh" title="仅显示译文">仅译文</button>
+          </div>
+
+          <div class="tv-subbar-right">
+            <button id="btn-hints-toggle" data-i18n="btn_hints" class="tv-chip is-active" title="为 AI 思考中的高频实用词显示淡虚线下划线提示">
+              高频词提示
+            </button>
+            <button id="btn-retranslate" data-i18n="btn_retranslate" class="tv-chip" title="忽略缓存重新翻译当前会话">
+              重译
+            </button>
+          </div>
+        </div>
+
+        <div class="tv-reader-tip">
+          <span>💡 单击任意单词查词 · 划选短语翻译 · <strong>右键点击</strong>打开快捷翻译与收词菜单</span>
+          <span id="reader-status" class="tv-status-pill"></span>
+        </div>
+
+        <div id="reader-stream" class="tv-reader-stream"></div>
+      </section>
+
+      <!-- TAB 2: VOCABULARY BOOK -->
+      <section id="view-vocab" class="tv-view" role="tabpanel">
+        <div class="tv-stats-grid" id="vocab-stats-grid">
+          <div class="tv-stat-card">
+            <div class="tv-stat-num" id="stat-total">0</div>
+            <div class="tv-stat-label">总生词</div>
+          </div>
+          <div class="tv-stat-card">
+            <div class="tv-stat-num tv-num-warn" id="stat-due">0</div>
+            <div class="tv-stat-label">今日待复习</div>
+          </div>
+          <div class="tv-stat-card">
+            <div class="tv-stat-num tv-num-ok" id="stat-mastered">0</div>
+            <div class="tv-stat-label">已掌握</div>
+          </div>
+          <div class="tv-stat-card">
+            <div class="tv-stat-num" id="stat-lookups">0</div>
+            <div class="tv-stat-label">累计查词</div>
+          </div>
+        </div>
+
+        <div class="tv-vocab-toolbar">
+          <input id="vocab-search" class="tv-input" type="search" placeholder="搜索生词、释义或例句…">
+          <div class="tv-vocab-actions">
+            <div class="tv-filter-pills" id="vocab-filter-pills">
+              <button data-filter="all" class="is-active">全部</button>
+              <button data-filter="new">未熟</button>
+              <button data-filter="learning">学习中</button>
+              <button data-filter="mastered">已掌握</button>
+            </div>
+            <div class="tv-export-group">
+              <button class="tv-btn-ghost" data-export="anki" title="导出 Anki TSV 卡片文件">Anki</button>
+              <button class="tv-btn-ghost" data-export="csv" title="导出 Excel CSV 表格">CSV</button>
+              <button class="tv-btn-ghost" data-export="md" title="导出 Markdown 笔记">MD</button>
+            </div>
+          </div>
+        </div>
+
+        <form id="vocab-quick-add" class="tv-quick-add">
+          <input id="quick-add-word" class="tv-input" type="text" placeholder="手动输入想查/收藏的英文单词或短语，回车查词收藏…" autocomplete="off">
+          <button type="submit" class="tv-btn-primary">查词并加入</button>
+        </form>
+
+        <div id="vocab-list" class="tv-vocab-list"></div>
+      </section>
+
+      <!-- TAB 3: REVIEW & DICTATION -->
+      <section id="view-review" class="tv-view" role="tabpanel">
+        <div class="tv-review-bar">
+          <div class="tv-segmented" id="review-mode-seg">
+            <button data-rmode="flashcard" class="is-active">闪卡认词</button>
+            <button data-rmode="dictation">听音拼写</button>
+          </div>
+          <div class="tv-review-scope">
+            <button id="btn-review-due" class="tv-chip is-active">待复习队列</button>
+            <button id="btn-review-all" class="tv-chip">自由刷词</button>
+          </div>
+        </div>
+
+        <div id="review-stage" class="tv-review-stage"></div>
+      </section>
+
+      <!-- TAB 4: SETTINGS -->
+      <section id="view-settings" class="tv-view" role="tabpanel">
+        <div class="tv-settings-stack">
+          <div class="tv-card">
+            <h3 class="tv-card-title">主聊天流内联翻译（Hook）</h3>
+            <p class="tv-card-desc">每次 AI 完成英文思考后，自动在主聊天记录下方内联展示一段简洁中文译文（不占用模型 token，3.2 秒超时自动放行）。</p>
+            <div class="tv-setting-row">
+              <label for="set-inline-enabled">开启主聊天流内联中文译文</label>
+              <input id="set-inline-enabled" type="checkbox" class="tv-switch">
+            </div>
+            <div class="tv-setting-row">
+              <label for="set-inline-maxchars">单次内联最大翻译字符数</label>
+              <input id="set-inline-maxchars" type="number" min="300" max="10000" step="200" class="tv-input tv-input-sm">
+            </div>
+          </div>
+
+          <div class="tv-card">
+            <h3 class="tv-card-title">界面外观与多语言</h3>
+            <div class="tv-setting-row">
+              <label for="set-theme-mode">界面主题</label>
+              <select id="set-theme-mode" class="tv-select">
+                <option value="auto">跟随反重力主题变化（推荐）</option>
+                <option value="dark">固定深色模式</option>
+                <option value="light">固定浅色模式</option>
+              </select>
+            </div>
+            <div class="tv-info-line" style="padding-top:2px;padding-bottom:6px">
+              <span id="info-theme-status">当前主题状态：自动同步反重力宿主</span>
+            </div>
+            <div class="tv-setting-row">
+              <label for="set-ui-lang">面板界面语言</label>
+              <select id="set-ui-lang" class="tv-select">
+                <option value="auto">自动跟随反重力 / 系统</option>
+                <option value="zh-CN">简体中文</option>
+                <option value="zh-TW">繁體中文</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+            <div class="tv-setting-row">
+              <label for="set-target-lang">思考过程目标译文语言</label>
+              <select id="set-target-lang" class="tv-select">
+                <option value="zh-CN">简体中文 (zh-CN)</option>
+                <option value="zh-TW">繁體中文 (zh-TW)</option>
+                <option value="ja">日本語 (ja)</option>
+                <option value="ko">한국어 (ko)</option>
+                <option value="es">Español (es)</option>
+                <option value="fr">Français (fr)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="tv-card">
+            <h3 class="tv-card-title">多语音朗读与发音偏好</h3>
+            <p class="tv-card-desc">支持单词真人发音、整段英文思考连播，以及多种在线自然口音和 Windows/Edge 本机多音色。</p>
+            <div class="tv-setting-row">
+              <label for="set-voice-engine">朗读语音引擎</label>
+              <select id="set-voice-engine" class="tv-select">
+                <option value="auto">智能多语音（单词有道 · 长句 Google）</option>
+                <option value="youdao-us">有道真人 · 美式英语 (US)</option>
+                <option value="youdao-uk">有道真人 · 英式英语 (UK)</option>
+                <option value="google-us">Google 自然语音 · 美式 (en-US)</option>
+                <option value="google-uk">Google 自然语音 · 英式 (en-GB)</option>
+                <option value="google-au">Google 自然语音 · 澳式 (en-AU)</option>
+                <option value="system">本机系统多语音包（本地音色）</option>
+              </select>
+            </div>
+            <div class="tv-setting-row">
+              <label for="set-accent">默认口音偏好</label>
+              <select id="set-accent" class="tv-select">
+                <option value="us">美式发音 (US)</option>
+                <option value="uk">英式发音 (UK)</option>
+                <option value="au">澳式发音 (AU)</option>
+              </select>
+            </div>
+            <div class="tv-field" id="system-voice-field" hidden>
+              <label for="set-system-voice">选择本机英文音色（由操作系统/浏览器提供）</label>
+              <select id="set-system-voice" class="tv-select" style="max-width:100%">
+                <option value="">自动选择默认英文音色</option>
+              </select>
+            </div>
+            <div class="tv-setting-row">
+              <label for="set-speech-rate">朗读语速</label>
+              <select id="set-speech-rate" class="tv-select">
+                <option value="0.75">0.75x（慢速跟读）</option>
+                <option value="0.9">0.90x（清晰学习）</option>
+                <option value="1">1.00x（标准语速）</option>
+                <option value="1.15">1.15x（稍快）</option>
+                <option value="1.25">1.25x（快速）</option>
+              </select>
+            </div>
+            <div class="tv-setting-row">
+              <label for="set-autospeak">单击查词时自动朗读发音</label>
+              <input id="set-autospeak" type="checkbox" class="tv-switch">
+            </div>
+            <div class="tv-setting-row">
+              <label for="set-core-hints">默认开启「AI 高频实用词」淡虚线提示</label>
+              <input id="set-core-hints" type="checkbox" class="tv-switch">
+            </div>
+            <div class="tv-field-actions" style="margin-top:8px">
+              <button type="button" id="btn-test-voice" class="tv-btn-ghost">🔊 试听当前语音</button>
+              <span id="voice-test-status" class="tv-muted"></span>
+            </div>
+          </div>
+
+          <div class="tv-card">
+            <h3 class="tv-card-title">翻译引擎配置</h3>
+            <div class="tv-setting-row">
+              <label for="set-provider">首选翻译模式</label>
+              <select id="set-provider" class="tv-select">
+                <option value="free">零配置免费多引擎自动回退（推荐开箱即用）</option>
+                <option value="llm">自备大模型 API（语境精翻 + 语法拆解）</option>
+              </select>
+            </div>
+
+            <div id="llm-config-box" class="tv-llm-box">
+              <div class="tv-preset-row">
+                <span class="tv-muted">快速填入预设：</span>
+                <button type="button" class="tv-chip" data-llm-preset="deepseek">DeepSeek</button>
+                <button type="button" class="tv-chip" data-llm-preset="openai">OpenAI</button>
+                <button type="button" class="tv-chip" data-llm-preset="gemini">Gemini</button>
+                <button type="button" class="tv-chip" data-llm-preset="ollama">本地 Ollama</button>
+              </div>
+              <div class="tv-field">
+                <label for="set-llm-protocol">接口协议</label>
+                <select id="set-llm-protocol" class="tv-select">
+                  <option value="openai">OpenAI 兼容 (/chat/completions)</option>
+                  <option value="gemini">Google Gemini REST</option>
+                </select>
+              </div>
+              <div class="tv-field">
+                <label for="set-llm-base">Base URL</label>
+                <input id="set-llm-base" type="url" class="tv-input" placeholder="https://api.deepseek.com/v1">
+              </div>
+              <div class="tv-field">
+                <label for="set-llm-model">模型名称</label>
+                <input id="set-llm-model" type="text" class="tv-input" placeholder="deepseek-chat">
+              </div>
+              <div class="tv-field">
+                <label for="set-llm-key">API Key（仅保存在本机配置文件）</label>
+                <input id="set-llm-key" type="password" class="tv-input" placeholder="sk-...">
+              </div>
+              <div class="tv-field-actions">
+                <button type="button" id="btn-test-llm" class="tv-btn-ghost">测试大模型连接</button>
+                <span id="llm-test-result" class="tv-muted"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="tv-card">
+            <h3 class="tv-card-title">网络代理与本地数据</h3>
+            <div class="tv-setting-row">
+              <label for="set-proxy-mode">代理模式</label>
+              <select id="set-proxy-mode" class="tv-select">
+                <option value="auto">自动（直连优先，失败走系统代理）</option>
+                <option value="direct">强制直连</option>
+                <option value="custom">自定义 HTTP 代理</option>
+              </select>
+            </div>
+            <div class="tv-field" id="custom-proxy-field" hidden>
+              <label for="set-proxy-url">代理地址</label>
+              <input id="set-proxy-url" type="text" class="tv-input" placeholder="http://127.0.0.1:7890">
+            </div>
+            <div class="tv-info-line">
+              <span>检测到的系统代理：<code id="info-proxy">无</code></span>
+            </div>
+            <div class="tv-info-line">
+              <span>共享翻译缓存：<strong id="info-cache-count" class="tv-tabular">0</strong> 条</span>
+              <button type="button" id="btn-clear-cache" class="tv-btn-ghost">清空翻译缓存</button>
+            </div>
+            <div class="tv-info-line">
+              <span>数据目录：<code id="info-data-dir" class="tv-code-break"></code></span>
+            </div>
+          </div>
+
+          <div class="tv-settings-footer">
+            <button type="button" id="btn-save-settings" class="tv-btn-primary">保存全部设置</button>
+            <span id="settings-save-msg" class="tv-muted"></span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Floating Selection Quick Toolbar -->
+    <div id="selection-bar" class="tv-selection-bar" hidden>
+      <button type="button" data-sel-action="translate">🔍 翻译</button>
+      <button type="button" data-sel-action="save">⭐ 收藏</button>
+      <button type="button" data-sel-action="speak">🔊 朗读</button>
+      <button type="button" data-sel-action="explain">✨ 拆解</button>
+    </div>
+
+    <!-- Custom Right-Click Context Menu -->
+    <div id="context-menu" class="tv-context-menu" role="menu" hidden>
+      <div id="ctx-target-preview" class="tv-ctx-header"></div>
+      <button type="button" class="tv-ctx-item" data-ctx="lookup" role="menuitem">🔍 查词 / 翻译详情</button>
+      <button type="button" class="tv-ctx-item" data-ctx="save" role="menuitem">⭐ 一键加入生词本</button>
+      <button type="button" class="tv-ctx-item" data-ctx="speak" role="menuitem">🔊 朗读发音</button>
+      <button type="button" class="tv-ctx-item" data-ctx="explain" role="menuitem">✨ 语境拆解 / 精翻</button>
+      <div class="tv-ctx-divider"></div>
+      <button type="button" class="tv-ctx-item" data-ctx="copy" role="menuitem">📋 复制选中原文</button>
+    </div>
+
+    <!-- Floating Word / Phrase Lookup Popover -->
+    <div id="lookup-popover" class="tv-popover" hidden>
+      <div class="tv-popover-head">
+        <div class="tv-popover-title-wrap">
+          <strong id="pop-word" class="tv-popover-word"></strong>
+          <span id="pop-source" class="tv-popover-source"></span>
+        </div>
+        <div class="tv-popover-head-actions">
+          <button type="button" id="pop-save-btn" class="tv-btn-save">★ 加入生词本</button>
+          <button type="button" id="pop-close-btn" class="tv-icon-btn" aria-label="关闭">✕</button>
+        </div>
+      </div>
+      <div id="pop-body" class="tv-popover-body"></div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="tv-toast" class="tv-toast" hidden></div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

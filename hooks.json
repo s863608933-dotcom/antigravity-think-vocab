@@ -1,0 +1,11 @@
+{
+  "think-vocab-inline-translate": {
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "node hooks/post-invocation-translate.mjs",
+        "timeout": 8
+      }
+    ]
+  }
+}

@@ -1,0 +1,16 @@
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+
+# Runtime / local cache / build output
+node_modules/
+dist/
+data/
+*.zip
+*.tmp
+*.log
+.env
+.env.*
