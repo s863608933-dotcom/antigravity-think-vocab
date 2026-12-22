@@ -7,7 +7,7 @@
 [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](https://nodejs.org)
 [![Zero Dependencies](https://img.shields.io/badge/npm%20dependencies-0-10b981.svg)](#)
 
-专为 **Google Antigravity** 打造的原生插件：**实时将 AI 英文思考过程（Thinking）翻译为中文**，让你在不魔改客户端的前提下，一边顺畅看懂 AI 的每一步推理，一边通过**点击 / 划词 / 右键查词、多语音朗读、高频词提示与 SM-2 遗忘曲线生词本**轻松学英语、记单词。
+专为 **Google Antigravity** 打造的原生插件：**实时将 AI 思考过程转为英中 / 日中双语伴读**，支持顶部一键切换 **EN 英语 / JA 日语** 独立学习空间，让你在不魔改客户端的前提下，一边顺畅看懂 AI 的每一步推理，一边通过**日语全段汉字假名注音（振り仮名）、点击 / 划词 / 右键查词、英日独立多语音朗读、高频词提示与 SM-2 遗忘曲线生词本**轻松学英语、学日语、记单词。
 
 <p align="center">
   <img src="./docs/preview-dark.png" alt="思译伴读实机效果预览" width="440" />

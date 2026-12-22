@@ -1969,3 +1969,160 @@ html, body {
   from { opacity: 0; transform: translate(-50%, 6px); }
   to { opacity: 1; transform: translate(-50%, 0); }
 }
+
+/* ---------------------------------------------------------------------------
+ * Dual-Language Switcher (EN / JA), Japanese Ruby Typography & Raw EN Peek
+ * --------------------------------------------------------------------------- */
+.tv-lang-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--tv-surface-2);
+  border: 1px solid var(--tv-border);
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.tv-lang-switch button {
+  border: none;
+  background: transparent;
+  color: var(--tv-fg-muted);
+  font-family: var(--tv-font-mono);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 100ms ease;
+}
+
+.tv-lang-switch button:hover {
+  color: var(--tv-fg);
+}
+
+.tv-lang-switch button:active {
+  transform: scale(0.96);
+}
+
+.tv-lang-switch button.is-active {
+  background: var(--tv-primary);
+  color: var(--tv-primary-fg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+.tv-block-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.tv-para-en.tv-para-ja {
+  font-family: 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo', var(--tv-font-sans);
+  font-size: 14px;
+  line-height: 2.12;
+  letter-spacing: 0.015em;
+}
+
+.tv-para-ja ruby {
+  ruby-position: over;
+  ruby-align: center;
+}
+
+.tv-para-ja rt {
+  font-size: 0.63em;
+  font-weight: 450;
+  color: var(--tv-fg-muted);
+  letter-spacing: 0.02em;
+  line-height: 1;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.tv-hide-furigana .tv-para-en.tv-para-ja {
+  line-height: 1.78;
+}
+
+.tv-hide-furigana .tv-para-ja rt {
+  display: none;
+}
+
+.tv-raw-en-box {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 0 var(--tv-radius-sm) var(--tv-radius-sm) 0;
+  background: var(--tv-surface-2);
+  border-left: 2px dashed var(--tv-border-strong);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--tv-fg-muted);
+  word-break: break-word;
+  animation: tvFadeIn 120ms ease;
+}
+
+.tv-raw-en-label {
+  display: inline-block;
+  font-family: var(--tv-font-mono);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--tv-primary);
+  margin-right: 6px;
+  opacity: 0.85;
+}
+
+/* Japanese reading, romaji & pitch accent badges */
+.tv-ja-meta-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tv-ja-reading {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--tv-primary);
+}
+
+.tv-ja-romaji {
+  font-family: var(--tv-font-mono);
+  font-size: 11.5px;
+  color: var(--tv-fg-muted);
+}
+
+.tv-pitch-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--tv-amber-bg);
+  color: var(--tv-amber);
+}
+
+.tv-ja-answer-meta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.tv-setting-divider {
+  height: 1px;
+  background: var(--tv-border);
+  margin: 10px 0;
+}
+
+.tv-chip[hidden] {
+  display: none;
+}

@@ -7,6 +7,8 @@
   const state = {
     activeTab: 'reader',
     settings: {
+      studyLang: 'en',
+      showFurigana: true,
       inlineTranslateEnabled: true,
       inlineMode: 'bilingual',
       inlineShowVocabHints: true,
@@ -24,6 +26,8 @@
       accent: 'us',
       voiceEngine: 'auto',
       systemVoiceName: '',
+      jaVoiceEngine: 'auto',
+      jaSystemVoiceName: '',
       speechRate: 1.0,
       autoSpeak: false,
       provider: 'free',
@@ -77,6 +81,7 @@
       term: '',
       sentence: '',
       sentenceZh: '',
+      rawEn: '',
       data: null,
       loading: false,
       explainText: '',
@@ -86,10 +91,12 @@
       term: '',
       sentence: '',
       sentenceZh: '',
+      rawEn: '',
       x: 0,
       y: 0,
     },
     revealedBlurKeys: new Set(),
+    expandedRawEnSteps: new Set(),
     toastTimer: null,
     pollTimer: null,
     themePollTimer: null,
@@ -136,6 +143,7 @@
       mode_bilingual: '全量对照',
       mode_blur: '遮罩盲读',
       mode_en: '仅英文',
+      mode_ja: '仅日语',
       mode_zh: '仅译文',
       btn_hints: '高频词提示',
       btn_retranslate: '重译',
@@ -145,6 +153,7 @@
       inline_mode_bilingual: '主聊 双语',
       inline_mode_translation: '主聊 译文',
       inline_mode_original: '主聊 原文',
+      inline_mode_original_ja: '主聊 日语',
       inline_off: '主聊 关',
       quick_lookup_btn: '查词',
       speak_block: '🔊 朗读',
@@ -158,6 +167,7 @@
       mode_bilingual: '全量對照',
       mode_blur: '遮罩盲讀',
       mode_en: '僅英文',
+      mode_ja: '僅日語',
       mode_zh: '僅譯文',
       btn_hints: '高頻詞提示',
       btn_retranslate: '重譯',
@@ -167,6 +177,7 @@
       inline_mode_bilingual: '主聊 雙語',
       inline_mode_translation: '主聊 譯文',
       inline_mode_original: '主聊 原文',
+      inline_mode_original_ja: '主聊 日語',
       inline_off: '主聊 關',
       quick_lookup_btn: '查詞',
       speak_block: '🔊 朗讀',
@@ -180,6 +191,7 @@
       mode_bilingual: 'Bilingual',
       mode_blur: 'Blur Study',
       mode_en: 'EN Only',
+      mode_ja: 'JA Only',
       mode_zh: 'Trans Only',
       btn_hints: 'Key Hints',
       btn_retranslate: 'Re-translate',
@@ -189,6 +201,7 @@
       inline_mode_bilingual: 'Inline Bi',
       inline_mode_translation: 'Inline Tr',
       inline_mode_original: 'Inline EN',
+      inline_mode_original_ja: 'Inline JA',
       inline_off: 'Inline OFF',
       quick_lookup_btn: 'Lookup',
       speak_block: '🔊 Listen',
@@ -491,16 +504,279 @@
     return list;
   }
 
-  function resolveVocabMatch(rawWord) {
+  function isJapaneseMode() {
+    return state.settings.studyLang === 'ja';
+  }
+
+  function hasJapaneseKana(text) {
+    return /[\u3040-\u309f\u30a0-\u30ff\uff66-\uff9f]/.test(String(text || ''));
+  }
+
+  function hasKanji(text) {
+    return /[\u4e00-\u9fff\u3400-\u4dbf]/.test(String(text || ''));
+  }
+
+  function katakanaToHiragana(str) {
+    return String(str || '').replace(/[\u30a1-\u30f6]/g, (ch) =>
+      String.fromCharCode(ch.charCodeAt(0) - 0x60)
+    );
+  }
+
+  const JA_KANA_DIGRAPHS = {
+    きゃ: 'kya', きゅ: 'kyu', きょ: 'kyo', ぎゃ: 'gya', ぎゅ: 'gyu', ぎょ: 'gyo',
+    しゃ: 'sha', しゅ: 'shu', しょ: 'sho', しぇ: 'she', じゃ: 'ja', じゅ: 'ju', じょ: 'jo', じぇ: 'je',
+    ちゃ: 'cha', ちゅ: 'chu', ちょ: 'cho', ちぇ: 'che', ぢゃ: 'ja', ぢゅ: 'ju', ぢょ: 'jo',
+    にゃ: 'nya', にゅ: 'nyu', にょ: 'nyo', ひゃ: 'hya', ひゅ: 'hyu', ひょ: 'hyo',
+    びゃ: 'bya', びゅ: 'byu', びょ: 'byo', ぴゃ: 'pya', ぴゅ: 'pyu', ぴょ: 'pyo',
+    みゃ: 'mya', みゅ: 'myu', みょ: 'myo', りゃ: 'rya', りゅ: 'ryu', りょ: 'ryo',
+    ふぁ: 'fa', ふぃ: 'fi', ふぇ: 'fe', ふぉ: 'fo', てぃ: 'ti', でぃ: 'di',
+    うぃ: 'wi', うぇ: 'we', うぉ: 'wo', ゔぁ: 'va', ゔぃ: 'vi', ゔぇ: 've', ゔぉ: 'vo',
+  };
+
+  const JA_KANA_MONO = {
+    あ: 'a', い: 'i', う: 'u', え: 'e', お: 'o',
+    か: 'ka', き: 'ki', く: 'ku', け: 'ke', こ: 'ko',
+    が: 'ga', ぎ: 'gi', ぐ: 'gu', げ: 'ge', ご: 'go',
+    さ: 'sa', し: 'shi', す: 'su', せ: 'se', そ: 'so',
+    ざ: 'za', じ: 'ji', ず: 'zu', ぜ: 'ze', ぞ: 'zo',
+    た: 'ta', ち: 'chi', つ: 'tsu', て: 'te', と: 'to',
+    だ: 'da', ぢ: 'ji', づ: 'zu', で: 'de', ど: 'do',
+    な: 'na', に: 'ni', ぬ: 'nu', ね: 'ne', の: 'no',
+    は: 'ha', ひ: 'hi', ふ: 'fu', へ: 'he', ほ: 'ho',
+    ば: 'ba', び: 'bi', ぶ: 'bu', べ: 'be', ぼ: 'bo',
+    ぱ: 'pa', ぴ: 'pi', ぷ: 'pu', ぺ: 'pe', ぽ: 'po',
+    ま: 'ma', み: 'mi', む: 'mu', め: 'me', も: 'mo',
+    や: 'ya', ゆ: 'yu', よ: 'yo',
+    ら: 'ra', り: 'ri', る: 'ru', れ: 're', ろ: 'ro',
+    わ: 'wa', ゐ: 'i', ゑ: 'e', を: 'o', ん: 'n', ゔ: 'vu',
+    ぁ: 'a', ぃ: 'i', ぅ: 'u', ぇ: 'e', ぉ: 'o', ゃ: 'ya', ゅ: 'yu', ょ: 'yo',
+  };
+
+  const JA_ROMAJI_TO_HIRA = {
+    ltsu: 'っ', xtsu: 'っ',
+    kya: 'きゃ', kyu: 'きゅ', kyo: 'きょ', gya: 'ぎゃ', gyu: 'ぎゅ', gyo: 'ぎょ',
+    sha: 'しゃ', shu: 'しゅ', sho: 'しょ', she: 'しぇ', sya: 'しゃ', syu: 'しゅ', syo: 'しょ',
+    jya: 'じゃ', jyu: 'じゅ', jyo: 'じょ', zya: 'じゃ', zyu: 'じゅ', zyo: 'じょ',
+    cha: 'ちゃ', chu: 'ちゅ', cho: 'ちょ', che: 'ちぇ', tya: 'ちゃ', tyu: 'ちゅ', tyo: 'ちょ', cya: 'ちゃ', cyu: 'ちゅ', cyo: 'ちょ',
+    nya: 'にゃ', nyu: 'にゅ', nyo: 'にょ', hya: 'ひゃ', hyu: 'ひゅ', hyo: 'ひょ',
+    bya: 'びゃ', byu: 'びゅ', byo: 'びょ', pya: 'ぴゃ', pyu: 'ぴゅ', pyo: 'ぴょ',
+    mya: 'みゃ', myu: 'みゅ', myo: 'みょ', rya: 'りゃ', ryu: 'りゅ', ryo: 'りょ',
+    shi: 'し', chi: 'ち', tsu: 'つ', dzu: 'づ', thi: 'てぃ', dhi: 'でぃ',
+    ka: 'か', ki: 'き', ku: 'く', ke: 'け', ko: 'こ', ga: 'が', gi: 'ぎ', gu: 'ぐ', ge: 'げ', go: 'ご',
+    sa: 'さ', si: 'し', su: 'す', se: 'せ', so: 'そ', za: 'ざ', zi: 'じ', zu: 'ず', ze: 'ぜ', zo: 'ぞ',
+    ja: 'じゃ', ji: 'じ', ju: 'じゅ', je: 'じぇ', jo: 'じょ',
+    ta: 'た', ti: 'ち', tu: 'つ', te: 'て', to: 'と', da: 'だ', di: 'ぢ', du: 'づ', de: 'で', do: 'ど',
+    na: 'な', ni: 'に', nu: 'ぬ', ne: 'ね', no: 'の', ha: 'は', hi: 'ひ', hu: 'ふ', fu: 'ふ', he: 'へ', ho: 'ほ',
+    ba: 'ば', bi: 'び', bu: 'ぶ', be: 'べ', bo: 'ぼ', pa: 'ぱ', pi: 'ぴ', pu: 'ぷ', pe: 'ぺ', po: 'ぽ',
+    ma: 'ま', mi: 'み', mu: 'む', me: 'め', mo: 'も', ya: 'や', yu: 'ゆ', yo: 'よ',
+    ra: 'ら', ri: 'り', ru: 'る', re: 'れ', ro: 'ろ', wa: 'わ', wi: 'うぃ', we: 'うぇ', wo: 'を',
+    fa: 'ふぁ', fi: 'ふぃ', fe: 'ふぇ', fo: 'ふぉ', nn: 'ん',
+    a: 'あ', i: 'い', u: 'う', e: 'え', o: 'お',
+  };
+
+  function kanaToRomaji(rawKana) {
+    const hira = katakanaToHiragana(String(rawKana || '').trim());
+    let out = '';
+    for (let i = 0; i < hira.length; i += 1) {
+      const ch = hira[i];
+      if (ch === 'っ') {
+        const nextRom = JA_KANA_DIGRAPHS[hira.slice(i + 1, i + 3)] || JA_KANA_MONO[hira[i + 1]] || '';
+        if (nextRom) out += nextRom.startsWith('ch') ? 't' : nextRom[0];
+        continue;
+      }
+      if (ch === 'ー') {
+        const v = /[aeiou]$/.exec(out)?.[0] || '';
+        if (v) out += v;
+        continue;
+      }
+      const pair = hira.slice(i, i + 2);
+      if (JA_KANA_DIGRAPHS[pair]) {
+        out += JA_KANA_DIGRAPHS[pair];
+        i += 1;
+      } else if (JA_KANA_MONO[ch]) {
+        out += JA_KANA_MONO[ch];
+      } else {
+        out += ch;
+      }
+    }
+    return out;
+  }
+
+  function normalizeRomajiAscii(raw) {
+    return String(raw || '')
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/ā/g, 'aa')
+      .replace(/ī/g, 'ii')
+      .replace(/ū/g, 'uu')
+      .replace(/ē/g, 'ee')
+      .replace(/ō/g, 'ou')
+      .replace(/['’\-_\s]/g, '');
+  }
+
+  function romajiToHiragana(raw) {
+    const s = normalizeRomajiAscii(raw);
+    let out = '';
+    let i = 0;
+    while (i < s.length) {
+      if (s.slice(i, i + 3) === 'tch') {
+        out += 'っ';
+        i += 1;
+        continue;
+      }
+      if (i + 1 < s.length && s[i] === s[i + 1] && /[bcdfghjklmpqrstvwxz]/.test(s[i]) && s[i] !== 'n') {
+        out += 'っ';
+        i += 1;
+        continue;
+      }
+      let matched = false;
+      for (const len of [4, 3, 2, 1]) {
+        const sub = s.slice(i, i + len);
+        if (sub.length === len && JA_ROMAJI_TO_HIRA[sub]) {
+          out += JA_ROMAJI_TO_HIRA[sub];
+          i += len;
+          matched = true;
+          break;
+        }
+      }
+      if (matched) continue;
+      if (s[i] === 'n' && (!s[i + 1] || !/[aeiouy]/.test(s[i + 1]))) {
+        out += 'ん';
+        i += 1;
+        continue;
+      }
+      out += s[i];
+      i += 1;
+    }
+    return out;
+  }
+
+  function normalizeKanaForCompare(raw) {
+    const hira = katakanaToHiragana(String(raw || '').normalize('NFKC').trim().replace(/\s+/g, ''));
+    let expanded = '';
+    for (let i = 0; i < hira.length; i += 1) {
+      const ch = hira[i];
+      if (ch === 'ー') {
+        const prev = expanded[expanded.length - 1] || '';
+        const prevRom = JA_KANA_MONO[prev] || '';
+        const v = prevRom[prevRom.length - 1] || '';
+        if (v === 'a') expanded += 'あ';
+        else if (v === 'i') expanded += 'い';
+        else if (v === 'u') expanded += 'う';
+        else if (v === 'e') expanded += 'え';
+        else if (v === 'o') expanded += 'う';
+        else expanded += 'ー';
+      } else {
+        expanded += ch;
+      }
+    }
+    return expanded.replace(/ぢ/g, 'じ').replace(/づ/g, 'ず');
+  }
+
+  function collapseRomajiLongVowels(raw) {
+    return normalizeRomajiAscii(raw)
+      .replace(/ou/g, 'o')
+      .replace(/oo/g, 'o')
+      .replace(/uu/g, 'u')
+      .replace(/ee/g, 'e')
+      .replace(/ei/g, 'e')
+      .replace(/aa/g, 'a')
+      .replace(/ii/g, 'i')
+      .replace(/tch/g, 'ch')
+      .replace(/cch/g, 'ch');
+  }
+
+  function isJapaneseDictationMatch(userInput, item) {
+    const raw = String(userInput || '').normalize('NFKC').trim();
+    if (!raw || !item) return false;
+    const word = String(item.word || '').normalize('NFKC').trim();
+    const reading = String(item.reading || '').normalize('NFKC').trim();
+    const romaji = String(item.romaji || '').normalize('NFKC').trim();
+    if (word && raw.toLowerCase() === word.toLowerCase()) return true;
+
+    const targets = new Set();
+    if (reading) targets.add(normalizeKanaForCompare(reading));
+    if (word && !hasKanji(word)) targets.add(normalizeKanaForCompare(word));
+
+    const userKana = normalizeKanaForCompare(raw);
+    if (userKana && targets.has(userKana)) return true;
+
+    if (/^[A-Za-zāīūēōĀĪŪĒŌ'\-\s]+$/.test(raw)) {
+      const fromRom = normalizeKanaForCompare(romajiToHiragana(raw));
+      if (fromRom && targets.has(fromRom)) return true;
+      const userStrict = normalizeRomajiAscii(raw);
+      const userLoose = collapseRomajiLongVowels(raw);
+      const romTargets = [
+        romaji,
+        reading ? kanaToRomaji(reading) : '',
+        !hasKanji(word) ? kanaToRomaji(word) : '',
+      ].filter(Boolean);
+      for (const rt of romTargets) {
+        if (userStrict && userStrict === normalizeRomajiAscii(rt)) return true;
+        if (userLoose && userLoose.length >= 2 && userLoose === collapseRomajiLongVowels(rt)) return true;
+      }
+    }
+    return false;
+  }
+
+  function splitRubySegments(surface, reading) {
+    const s = String(surface || '');
+    let r = katakanaToHiragana(String(reading || '').trim());
+    if (!s) return [];
+    if (!r || !hasKanji(s)) return [{ text: s }];
+    if (r.includes('ー')) r = normalizeKanaForCompare(r);
+
+    const sHira = katakanaToHiragana(s);
+    const kanjiRe = /[\u4e00-\u9fff\u3400-\u4dbf]/;
+    let prefixLen = 0;
+    while (
+      prefixLen < s.length - 1 &&
+      prefixLen < r.length - 1 &&
+      !kanjiRe.test(s[prefixLen]) &&
+      sHira[prefixLen] === r[prefixLen]
+    ) {
+      prefixLen += 1;
+    }
+    let suffixLen = 0;
+    while (
+      suffixLen < s.length - prefixLen - 1 &&
+      suffixLen < r.length - prefixLen - 1 &&
+      !kanjiRe.test(s[s.length - 1 - suffixLen]) &&
+      sHira[s.length - 1 - suffixLen] === r[r.length - 1 - suffixLen]
+    ) {
+      suffixLen += 1;
+    }
+
+    const prefix = s.slice(0, prefixLen);
+    const stem = s.slice(prefixLen, s.length - suffixLen);
+    const suffix = suffixLen > 0 ? s.slice(s.length - suffixLen) : '';
+    const stemReading = r.slice(prefixLen, r.length - suffixLen);
+    if (!stem || !stemReading || stem === stemReading) return [{ text: s }];
+
+    const out = [];
+    if (prefix) out.push({ text: prefix });
+    out.push({ text: stem, rt: stemReading });
+    if (suffix) out.push({ text: suffix });
+    return out;
+  }
+
+  function resolveVocabMatch(rawWord, lang = state.settings.studyLang || 'en') {
     const idx = state.thoughts.vocabIndex || {};
+    if (lang === 'ja') {
+      const k = String(rawWord || '').trim().toLowerCase();
+      return idx[k] || null;
+    }
     for (const cand of simpleLemmaCandidate(rawWord)) {
       if (idx[cand]) return idx[cand];
     }
     return null;
   }
 
-  function resolveCoreHint(rawWord) {
+  function resolveCoreHint(rawWord, lang = state.settings.studyLang || 'en') {
     const hints = state.thoughts.coreHints || {};
+    if (lang === 'ja') {
+      return hints[String(rawWord || '').trim()] || null;
+    }
     for (const cand of simpleLemmaCandidate(rawWord)) {
       if (hints[cand]) return hints[cand];
     }
@@ -511,30 +787,36 @@
     const text = String(fullText || '').replace(/\s+/g, ' ').trim();
     if (!text) return '';
     if (text.length <= 220) return text;
-    const sentences = text.split(/(?<=[.!?。！？])\s+/);
+    const sentences = text.split(/(?<=[.!?。！？])\s*/);
     const lower = String(targetWord || '').toLowerCase();
     const hit = sentences.find((s) => s.toLowerCase().includes(lower));
     return (hit || sentences[0] || text).slice(0, 320);
   }
 
-  function highlightWordInSentence(sentence, word) {
+  function highlightWordInSentence(sentence, word, lang = state.settings.studyLang || 'en') {
     const safeSentence = escapeHtml(sentence || '');
     const cleanWord = String(word || '').trim();
     if (!cleanWord) return safeSentence;
     const escapedRe = cleanWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     try {
+      if (lang === 'ja' || hasJapaneseKana(cleanWord) || hasKanji(cleanWord)) {
+        return safeSentence.replace(new RegExp(`(${escapedRe})`, 'g'), '<mark>$1</mark>');
+      }
       return safeSentence.replace(new RegExp(`(${escapedRe}[a-z]*)`, 'ig'), '<mark>$1</mark>');
     } catch {
       return safeSentence;
     }
   }
 
-  function maskWordInSentence(sentence, word) {
+  function maskWordInSentence(sentence, word, lang = state.settings.studyLang || 'en') {
     const safeSentence = escapeHtml(sentence || '');
     const cleanWord = String(word || '').trim();
     if (!cleanWord) return safeSentence;
     const escapedRe = cleanWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     try {
+      if (lang === 'ja' || hasJapaneseKana(cleanWord) || hasKanji(cleanWord)) {
+        return safeSentence.replace(new RegExp(escapedRe, 'g'), '＿＿＿＿');
+      }
       return safeSentence.replace(new RegExp(`\\b${escapedRe}[a-z]*\\b`, 'ig'), '________');
     } catch {
       return safeSentence;
@@ -571,7 +853,39 @@
     if (saved && voices.some((v) => v.name === saved)) sel.value = saved;
   }
 
-  function speakWithSystemVoice(text, { accent = state.settings.accent || 'us', rate = state.settings.speechRate || 1.0 } = {}) {
+  function getAvailableJapaneseSystemVoices() {
+    if (typeof window.speechSynthesis === 'undefined') return [];
+    const all = window.speechSynthesis.getVoices() || [];
+    const ja = all.filter(
+      (v) => /^ja([-_]|$)/i.test(v.lang || '') || /japanese|nanami|keita|haruka|ayumi|ichiro|kyoko|otoya/i.test(v.name || '')
+    );
+    ja.sort((a, b) => {
+      const aNat = /natural|online|google|nanami|keita/i.test(a.name) ? 0 : 1;
+      const bNat = /natural|online|google|nanami|keita/i.test(b.name) ? 0 : 1;
+      if (aNat !== bNat) return aNat - bNat;
+      return a.name.localeCompare(b.name);
+    });
+    return ja;
+  }
+
+  function populateJapaneseSystemVoiceSelect() {
+    const sel = $('#set-ja-system-voice');
+    if (!sel) return;
+    const voices = getAvailableJapaneseSystemVoices();
+    const saved = state.settings.jaSystemVoiceName || '';
+    const opts = ['<option value="">自动选择推荐日语音色</option>'];
+    for (const v of voices) {
+      const selected = v.name === saved ? ' selected' : '';
+      opts.push(`<option value="${escapeHtml(v.name)}"${selected}>${escapeHtml(v.name)} (${escapeHtml(v.lang)})</option>`);
+    }
+    sel.innerHTML = opts.join('');
+    if (saved && voices.some((v) => v.name === saved)) sel.value = saved;
+  }
+
+  function speakWithSystemVoice(
+    text,
+    { lang = 'en', accent = state.settings.accent || 'us', rate = state.settings.speechRate || 1.0 } = {}
+  ) {
     return new Promise((resolve, reject) => {
       if (typeof window.speechSynthesis === 'undefined') {
         reject(new Error('speechSynthesis unavailable'));
@@ -579,18 +893,19 @@
       }
       window.speechSynthesis.cancel();
       const utt = new SpeechSynthesisUtterance(text);
+      const isJa = lang === 'ja';
       const localeMap = { us: 'en-US', uk: 'en-GB', au: 'en-AU' };
-      const targetLocale = localeMap[accent] || 'en-US';
+      const targetLocale = isJa ? 'ja-JP' : localeMap[accent] || 'en-US';
       utt.lang = targetLocale;
       utt.rate = Math.max(0.6, Math.min(1.5, Number(rate) || 1.0));
 
-      const voices = getAvailableEnglishSystemVoices();
-      const chosenName = state.settings.systemVoiceName;
+      const voices = isJa ? getAvailableJapaneseSystemVoices() : getAvailableEnglishSystemVoices();
+      const chosenName = isJa ? state.settings.jaSystemVoiceName : state.settings.systemVoiceName;
       let picked = chosenName ? voices.find((v) => v.name === chosenName) : null;
       if (!picked) {
         picked =
           voices.find((v) => v.lang.toLowerCase() === targetLocale.toLowerCase()) ||
-          voices.find((v) => v.lang.toLowerCase().startsWith('en')) ||
+          voices.find((v) => v.lang.toLowerCase().startsWith(isJa ? 'ja' : 'en')) ||
           null;
       }
       if (picked) utt.voice = picked;
@@ -628,21 +943,31 @@
     if (!clean) return;
     // Allow shorthand playPronunciation(word, 'uk') as well as options object
     const options = typeof opts === 'string' ? { accent: opts } : (opts || {});
+    const lang =
+      options.lang === 'ja' || options.lang === 'en'
+        ? options.lang
+        : hasJapaneseKana(clean) || (isJapaneseMode() && hasKanji(clean))
+          ? 'ja'
+          : state.settings.studyLang || 'en';
     const accent = options.accent || state.settings.accent || 'us';
-    const voice = options.voice || state.settings.voiceEngine || 'auto';
+    const voice =
+      options.voice ||
+      (lang === 'ja' ? state.settings.jaVoiceEngine || 'auto' : state.settings.voiceEngine || 'auto');
     const rate = Math.max(0.6, Math.min(1.5, Number(options.rate || state.settings.speechRate) || 1.0));
 
     if (voice === 'system') {
       try {
-        await speakWithSystemVoice(clean, { accent, rate });
-        return { voiceUsed: state.settings.systemVoiceName || `system:${accent}` };
+        await speakWithSystemVoice(clean, { lang, accent, rate });
+        const sysName = lang === 'ja' ? state.settings.jaSystemVoiceName : state.settings.systemVoiceName;
+        return { voiceUsed: sysName || `system:${lang === 'ja' ? 'ja' : accent}` };
       } catch {
         // fall through to online TTS
       }
     }
 
     try {
-      const res = await apiFetch('/api/tts', { query: { word: clean, accent, voice } });
+      const query = lang === 'ja' ? { word: clean, lang: 'ja', voice } : { word: clean, lang: 'en', accent, voice };
+      const res = await apiFetch('/api/tts', { query });
       if (res.dataUrl) {
         if (state.audioEl) {
           state.audioEl.pause();
@@ -662,7 +987,7 @@
     }
 
     try {
-      await speakWithSystemVoice(clean, { accent, rate });
+      await speakWithSystemVoice(clean, { lang, accent, rate });
       return { voiceUsed: 'system-fallback' };
     } catch {
       showToast('当前环境暂不支持语音播放');
@@ -670,25 +995,29 @@
     }
   }
 
-  function splitIntoSpeakableChunks(paragraphs) {
+  function splitIntoSpeakableChunks(paragraphs, lang = state.settings.studyLang || 'en') {
     const chunks = [];
+    const isJa = lang === 'ja';
     for (const p of paragraphs) {
       if (p.isCode) continue;
-      const cleaned = String(p.en || '')
+      const raw = isJa ? (p.study || p.en || '') : (p.en || '');
+      const cleaned = String(raw)
         .replace(/`[^`]+`/g, ' ')
-        .replace(/https?:\/\/\S+/g, ' link ')
+        .replace(/https?:\/\/\S+/g, isJa ? ' リンク ' : ' link ')
         .replace(/\s+/g, ' ')
         .trim();
       if (!cleaned) continue;
-      const sentences = cleaned.split(/(?<=[.!?])\s+/);
+      const sentences = isJa ? cleaned.split(/(?<=[。！？!?])\s*/) : cleaned.split(/(?<=[.!?])\s+/);
+      const maxLen = isJa ? 110 : 165;
       let buf = '';
       for (const s of sentences) {
-        if (!s.trim()) continue;
-        if (buf && buf.length + s.length + 1 > 165) {
+        const piece = s.trim();
+        if (!piece) continue;
+        if (buf && buf.length + piece.length + 1 > maxLen) {
           chunks.push(buf.trim());
-          buf = s;
+          buf = piece;
         } else {
-          buf = buf ? `${buf} ${s}` : s;
+          buf = buf ? (isJa ? `${buf}${piece}` : `${buf} ${piece}`) : piece;
         }
       }
       if (buf.trim()) chunks.push(buf.trim());
@@ -704,9 +1033,10 @@
     stopSpeaking();
     const block = state.thoughts.blocks.find((b) => b.stepIndex === stepIndex);
     if (!block) return;
-    const chunks = splitIntoSpeakableChunks(block.paragraphs);
+    const lang = state.settings.studyLang === 'ja' ? 'ja' : 'en';
+    const chunks = splitIntoSpeakableChunks(block.paragraphs, lang);
     if (!chunks.length) {
-      showToast('该段无可朗读的英文内容');
+      showToast(lang === 'ja' ? '该段无可朗读的日语内容' : '该段无可朗读的英文内容');
       return;
     }
 
@@ -720,7 +1050,7 @@
 
     for (let i = 0; i < chunks.length; i += 1) {
       if (state.readingAbortToken !== myToken) break;
-      await playPronunciation(chunks[i]);
+      await playPronunciation(chunks[i], { lang });
     }
 
     if (state.readingAbortToken === myToken) {
@@ -729,8 +1059,87 @@
   }
 
   // -------------------------------------------------------------------------
-  // Tokenized Interactive English Paragraph Renderer
+  // Tokenized Interactive English & Japanese (<ruby>) Paragraph Renderers
   // -------------------------------------------------------------------------
+  let browserJaSegmenter = null;
+  function getBrowserJaSegmenter() {
+    if (!browserJaSegmenter && typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+      browserJaSegmenter = new Intl.Segmenter('ja', { granularity: 'word' });
+    }
+    return browserJaSegmenter;
+  }
+
+  function renderRubyWordHtml(word, reading) {
+    if (!reading || !hasKanji(word)) return escapeHtml(word);
+    const segs = splitRubySegments(word, reading);
+    return segs
+      .map((seg) =>
+        seg.rt
+          ? `<ruby>${escapeHtml(seg.text)}<rt>${escapeHtml(seg.rt)}</rt></ruby>`
+          : escapeHtml(seg.text)
+      )
+      .join('');
+  }
+
+  function renderTokenizedJapanese(text, jaTokens) {
+    let tokens = Array.isArray(jaTokens) && jaTokens.length ? jaTokens : null;
+    if (!tokens) {
+      // Lightweight browser fallback if server tokens were absent
+      const segments = String(text || '').split(/(`[^`\n]+`)/g);
+      tokens = [];
+      const segm = getBrowserJaSegmenter();
+      for (const seg of segments) {
+        if (seg.startsWith('`') && seg.endsWith('`') && seg.length >= 2) {
+          tokens.push({ w: seg, isCode: true });
+        } else if (segm) {
+          for (const piece of segm.segment(seg)) {
+            if (!piece.segment) continue;
+            tokens.push({
+              w: piece.segment,
+              wordLike: Boolean(
+                piece.isWordLike && /[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fffー々]/.test(piece.segment)
+              ),
+            });
+          }
+        } else {
+          tokens.push({ w: seg });
+        }
+      }
+    }
+
+    let html = '';
+    for (const tok of tokens) {
+      const w = String(tok?.w || '');
+      if (!w) continue;
+      if (tok.isCode) {
+        const inner = w.startsWith('`') && w.endsWith('`') && w.length >= 2 ? w.slice(1, -1) : w;
+        html += `<code>${escapeHtml(inner)}</code>`;
+        continue;
+      }
+      if (tok.wordLike) {
+        const vHit = resolveVocabMatch(w, 'ja');
+        const hint = !vHit && state.settings.showCoreHints ? resolveCoreHint(w, 'ja') : null;
+        const reading = tok.r || vHit?.reading || hint?.reading || '';
+        let cls = 'w-tok';
+        let title = '';
+        if (vHit) {
+          cls += ` w-vocab-${vHit.mastery || 'new'}`;
+          const rPart = vHit.reading ? ` (${vHit.reading})` : '';
+          title = `[生词本] ${vHit.word}${rPart} ${vHit.meaning || ''}`.trim();
+        } else if (hint) {
+          cls += ' w-core-hint';
+          const rPart = hint.reading ? ` (${hint.reading})` : '';
+          title = `高频词: ${w}${rPart} ${hint.gloss}（点击查词收藏）`;
+        }
+        const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+        const readAttr = reading ? ` data-reading="${escapeHtml(reading)}"` : '';
+        html += `<span class="${cls}" data-word="${escapeHtml(w)}"${readAttr}${titleAttr}>${renderRubyWordHtml(w, reading)}</span>`;
+      } else {
+        html += escapeHtml(w).replace(/\n/g, '<br>');
+      }
+    }
+    return html;
+  }
   function renderTokenizedEnglish(text) {
     // Split out inline `code` spans first so code identifiers stay untouched
     const segments = String(text || '').split(/(`[^`\n]+`)/g);
@@ -782,12 +1191,19 @@
   function renderInlineControlsState() {
     const on = Boolean(state.settings.inlineTranslateEnabled);
     const mode = resolveInlineMode(state.settings.inlineMode);
+    const isJa = isJapaneseMode();
     const splitWrap = $('#inline-split-wrap');
     if (splitWrap) {
       splitWrap.classList.toggle('is-on', on);
       const labelEl = splitWrap.querySelector('.tv-pill-label');
       if (labelEl) {
-        labelEl.textContent = on ? t(`inline_mode_${mode}`) : t('inline_off');
+        if (!on) {
+          labelEl.textContent = t('inline_off');
+        } else if (mode === 'original' && isJa) {
+          labelEl.textContent = t('inline_mode_original_ja');
+        } else {
+          labelEl.textContent = t(`inline_mode_${mode}`);
+        }
       }
     }
 
@@ -798,6 +1214,17 @@
       btn.setAttribute('aria-checked', String(selected));
     });
 
+    const origChoiceStrong = $('#inline-mode-menu [data-inline-choice="original"] strong');
+    const origChoiceSmall = $('#inline-mode-menu [data-inline-choice="original"] small');
+    if (origChoiceStrong) origChoiceStrong.textContent = isJa ? '仅日语' : '仅原文';
+    if (origChoiceSmall) {
+      origChoiceSmall.textContent = isJa
+        ? '仅内联展示日语思考 + 日语词汇提示'
+        : '零延迟展开英文 + 离线词汇提示';
+    }
+    const biChoiceStrong = $('#inline-mode-menu [data-inline-choice="bilingual"] strong');
+    if (biChoiceStrong) biChoiceStrong.textContent = isJa ? '日语 + 译文' : '原文 + 译文';
+
     const menuVocab = $('#menu-inline-vocab-hints');
     if (menuVocab) menuVocab.checked = state.settings.inlineShowVocabHints !== false;
     const menuReview = $('#menu-inline-review-hint');
@@ -806,6 +1233,55 @@
 
   function renderHeaderState() {
     applyUiI18n();
+    const isJa = isJapaneseMode();
+
+    // Study language switcher
+    $$('#study-lang-seg button').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.studyLang === (isJa ? 'ja' : 'en'));
+    });
+
+    // Dynamic "EN Only" / "JA Only" label
+    const onlySrcBtn = $('#mode-segmented button[data-mode="en"]');
+    if (onlySrcBtn) {
+      onlySrcBtn.textContent = isJa ? t('mode_ja') : t('mode_en');
+      onlySrcBtn.title = isJa ? '仅显示日语思考内容（含假名注音）' : '仅显示英文思考原文';
+    }
+    const blurBtn = $('#mode-segmented button[data-mode="blur"]');
+    if (blurBtn) {
+      blurBtn.title = isJa
+        ? '中文译文默认高斯模糊遮罩，先读日语、点击揭晓'
+        : '译文默认高斯模糊遮罩，先读英文、点击揭晓';
+    }
+
+    // Furigana toggle button (only visible in Japanese mode)
+    const furiBtn = $('#btn-furigana-toggle');
+    if (furiBtn) {
+      furiBtn.hidden = !isJa;
+      const furiOn = state.settings.showFurigana !== false;
+      furiBtn.classList.toggle('is-active', furiOn);
+      furiBtn.title = furiOn ? '当前已显示汉字假名注音，点击隐藏' : '当前已隐藏假名注音，点击显示';
+    }
+
+    // Dynamic lookup & quick-add placeholders
+    const homeInput = $('#home-quick-lookup-input');
+    if (homeInput) {
+      homeInput.placeholder = isJa
+        ? '快查日语词、平假名或罗马音（回车查词）…'
+        : '快查英语单词或短语（回车查词）…';
+    }
+    const quickAddInput = $('#quick-add-word');
+    if (quickAddInput) {
+      quickAddInput.placeholder = isJa
+        ? '手动输入想查/收藏的日语词、假名或罗马音，回车查词收藏…'
+        : '手动输入想查/收藏的英文单词或短语，回车查词收藏…';
+    }
+    const vocabSearch = $('#vocab-search');
+    if (vocabSearch) {
+      vocabSearch.placeholder = isJa
+        ? '搜索日语生词、假名、罗马音或释义…'
+        : '搜索生词、释义或例句…';
+    }
+
     renderInlineControlsState();
 
     const vBadge = $('#badge-vocab');
@@ -842,6 +1318,8 @@
     if (stream) {
       stream.classList.remove('tv-mode-bilingual', 'tv-mode-blur', 'tv-mode-en', 'tv-mode-zh');
       stream.classList.add(`tv-mode-${state.settings.readingMode}`);
+      stream.classList.toggle('tv-lang-ja', isJa);
+      stream.classList.toggle('tv-hide-furigana', isJa && state.settings.showFurigana === false);
     }
   }
 
@@ -947,13 +1425,15 @@
       state.miniReview.revealed = false;
     }
 
+    const isJa = isJapaneseMode();
     const sig = [
+      state.settings.studyLang || 'en',
       state.miniReview.clearedFlash ? '1' : '0',
       state.miniReview.dismissed ? '1' : '0',
       state.miniReview.expanded ? '1' : '0',
       state.miniReview.revealed ? '1' : '0',
       dueCount,
-      current ? `${current.word}:${current.mastery}:${current.meaning}` : '',
+      current ? `${current.word}:${current.reading || ''}:${current.mastery}:${current.meaning}` : '',
     ].join('|');
     if (host.dataset.sig === sig) return;
     host.dataset.sig = sig;
@@ -964,7 +1444,7 @@
       host.innerHTML = `
         <div class="tv-mini-review-strip">
           <div class="tv-mini-review-info">
-            <strong style="color:var(--tv-green)">🎉 今日待复习已全部清空！</strong>
+            <strong style="color:var(--tv-green)">🎉 今日${isJa ? '日语' : ''}待复习已全部清空！</strong>
           </div>
           <button type="button" class="tv-mini-dismiss-btn" data-mrev-act="dismiss" title="关闭" aria-label="关闭">✕</button>
         </div>
@@ -985,7 +1465,7 @@
       host.innerHTML = `
         <div class="tv-mini-review-strip">
           <div class="tv-mini-review-info">
-            <span class="tv-mini-due-badge tv-tabular">⏰ 今日待复习 ${dueCount} 词</span>
+            <span class="tv-mini-due-badge tv-tabular">⏰ 今日${isJa ? '日语' : ''}待复习 ${dueCount} 词</span>
             <span class="tv-mini-preview-word" title="${escapeHtml(current.word)}">${escapeHtml(current.word)}</span>
           </div>
           <div class="tv-mini-review-actions">
@@ -998,9 +1478,28 @@
       return;
     }
 
+    const itemLang = current.lang === 'ja' || isJa ? 'ja' : 'en';
     const phone = current.usphone || current.ukphone;
     const masteryLabel =
       current.mastery === 'mastered' ? '已掌握' : current.mastery === 'learning' ? '学习中' : '未熟';
+    const phoneticMetaHtml =
+      itemLang === 'ja'
+        ? `${
+            state.miniReview.revealed && current.reading
+              ? `<span class="tv-ja-reading">${escapeHtml(current.reading)}</span>`
+              : ''
+          }${
+            state.miniReview.revealed && current.pitchAccent
+              ? `<span class="tv-pitch-tag">${escapeHtml(current.pitchAccent)}</span>`
+              : ''
+          }${
+            state.miniReview.revealed && current.romaji
+              ? `<span class="tv-ja-romaji">${escapeHtml(current.romaji)}</span>`
+              : ''
+          }`
+        : phone
+          ? `<span class="tv-phonetic">/${escapeHtml(phone)}/</span>`
+          : '';
 
     host.innerHTML = `
       <div class="tv-mini-card">
@@ -1013,18 +1512,18 @@
         </div>
         <div class="tv-mini-card-word-row">
           <span class="tv-mini-card-word">${escapeHtml(current.word)}</span>
-          ${phone ? `<span class="tv-phonetic">/${escapeHtml(phone)}/</span>` : ''}
-          <button type="button" class="tv-icon-btn" data-mrev-act="speak" data-word="${escapeHtml(current.word)}" title="朗读发音">🔊</button>
+          ${phoneticMetaHtml}
+          <button type="button" class="tv-icon-btn" data-mrev-act="speak" data-word="${escapeHtml(current.word)}" data-lang="${itemLang}" title="朗读发音">🔊</button>
           <span class="tv-mastery-pill tv-mastery-${escapeHtml(current.mastery || 'new')}">${masteryLabel}</span>
         </div>
         ${
           current.exampleEn
-            ? `<div class="tv-mini-card-example">${highlightWordInSentence(current.exampleEn, current.word)}</div>`
+            ? `<div class="tv-mini-card-example">${highlightWordInSentence(current.exampleEn, current.word, itemLang)}</div>`
             : ''
         }
         ${
           !state.miniReview.revealed
-            ? `<button type="button" class="tv-btn-primary tv-btn-sm" data-mrev-act="reveal" style="width:100%">显示释义</button>`
+            ? `<button type="button" class="tv-btn-primary tv-btn-sm" data-mrev-act="reveal" style="width:100%">显示${itemLang === 'ja' ? '读音与释义' : '释义'}</button>`
             : `<div class="tv-mini-card-answer">
                 <div class="tv-mini-card-meaning">${renderMeaningHtml(current.pos, current.meaning)}</div>
                 <div class="tv-mini-rate-row">
@@ -1041,9 +1540,10 @@
 
   async function submitMiniReviewRating(word, rating) {
     try {
+      const lang = state.settings.studyLang || 'en';
       const res = await apiFetch('/api/vocab/review', {
         method: 'POST',
-        body: { word, rating },
+        body: { word, rating, lang },
       });
       state.vocab.stats = res.stats || state.vocab.stats;
       state.vocab.duePreview = Array.isArray(res.duePreview) ? res.duePreview : [];
@@ -1094,11 +1594,13 @@
       }
     }
 
+    const isJa = isJapaneseMode();
     if (!blocks.length) {
+      const langDesc = isJa ? '日语（含假名注音）与中文全量对照' : '英文思考过程与中文全量翻译';
       const hintText =
         state.settings.conversationScope === 'all'
-          ? '在左侧向 Antigravity 发送消息后，这里会实时同步英文思考过程与中文全量翻译。你也可以在顶部下拉框切换查看历史会话。'
-          : '在左侧向 Antigravity 发送消息后，这里会实时同步当前窗口对话的英文思考过程与中文全量翻译。如需切换查看全部历史会话，可在「设置」中调整对话显示范围。';
+          ? `在左侧向 Antigravity 发送消息后，这里会实时同步${langDesc}。你也可以在顶部下拉框切换查看历史会话。`
+          : `在左侧向 Antigravity 发送消息后，这里会实时同步当前窗口对话的${langDesc}。如需切换查看全部历史会话，可在「设置」中调整对话显示范围。`;
       container.innerHTML = `
         <div class="tv-empty">
           <div class="tv-empty-title">当前会话还没有检测到思考过程</div>
@@ -1116,6 +1618,11 @@
           block.vocabHits && block.vocabHits.length
             ? `<span class="tv-vocab-hit-tag" title="${escapeHtml(block.vocabHits.map((h) => h.word).join(', '))}">复现 ${block.vocabHits.length} 生词</span>`
             : '';
+        const canPeekRawEn =
+          isJa &&
+          block.sourceLang !== 'ja' &&
+          block.paragraphs.some((p) => !p.isCode && p.en && p.study && p.en !== p.study);
+        const showRawEn = canPeekRawEn && state.expandedRawEnSteps.has(block.stepIndex);
 
         const parasHtml = block.paragraphs
           .map((p, idx) => {
@@ -1129,28 +1636,42 @@
             const zhHtml = p.zh
               ? `<div class="tv-para-zh${blurCls}" data-blur-key="${escapeHtml(blurKey)}"><span class="tv-zh-text">${escapeHtml(p.zh).replace(/\n/g, '<br>')}</span></div>`
               : '';
+            const studyHtml = isJa
+              ? `<div class="tv-para-en tv-para-ja">${renderTokenizedJapanese(p.study || p.en, p.jaTokens)}</div>`
+              : `<div class="tv-para-en">${renderTokenizedEnglish(p.en)}</div>`;
+            const rawEnHtml =
+              showRawEn && p.en && p.en !== p.study
+                ? `<div class="tv-raw-en-box"><span class="tv-raw-en-label">EN</span>${escapeHtml(p.en).replace(/\n/g, '<br>')}</div>`
+                : '';
 
             return `
               <div class="tv-para-group" data-step="${block.stepIndex}" data-pidx="${idx}">
-                <div class="tv-para-en">${renderTokenizedEnglish(p.en)}</div>
+                ${studyHtml}
                 ${zhHtml}
+                ${rawEnHtml}
               </div>
             `;
           })
           .join('');
 
         const isSpeakingThis = state.readingStepIndex === block.stepIndex;
+        const rawEnBtnHtml = canPeekRawEn
+          ? `<button type="button" class="tv-chip${showRawEn ? ' is-active' : ''}" data-toggle-raw-en="${block.stepIndex}" title="展开或收起该步骤的原始英文思考，方便核对技术表述">EN 原文</button>`
+          : '';
         return `
           <article class="tv-block-card" data-step="${block.stepIndex}">
             <div class="tv-block-head">
               <div class="tv-block-meta">
                 <span class="tv-step-num">Step #${block.stepIndex}</span>
                 ${block.model ? `<span class="tv-meta-tag">${escapeHtml(shortModelName(block.model))}</span>` : ''}
-                <span class="tv-meta-tag tv-tabular">${block.wordCount} 词</span>
+                <span class="tv-meta-tag tv-tabular">${block.wordCount} ${isJa ? '字' : '词'}</span>
                 ${block.createdAt ? `<span class="tv-meta-tag tv-tabular">${escapeHtml(formatShortTime(block.createdAt))}</span>` : ''}
                 ${vocabHitHtml}
               </div>
-              <button type="button" class="tv-chip${isSpeakingThis ? ' is-active' : ''}" data-speak-step="${block.stepIndex}" title="整段朗读本步骤英文思考过程">${isSpeakingThis ? t('stop_block') : t('speak_block')}</button>
+              <div class="tv-block-actions">
+                ${rawEnBtnHtml}
+                <button type="button" class="tv-chip${isSpeakingThis ? ' is-active' : ''}" data-speak-step="${block.stepIndex}" title="${isJa ? '整段朗读本步骤日语思考过程' : '整段朗读本步骤英文思考过程'}">${isSpeakingThis ? t('stop_block') : t('speak_block')}</button>
+              </div>
             </div>
             <div class="tv-block-body">${parasHtml}</div>
           </article>
@@ -1166,6 +1687,7 @@
   // -------------------------------------------------------------------------
   function renderVocab() {
     renderHeaderState();
+    const isJa = isJapaneseMode();
     const { items, stats, filter, search } = state.vocab;
     $('#stat-total').textContent = String(stats.total || 0);
     $('#stat-due').textContent = String(stats.dueCount || 0);
@@ -1180,7 +1702,7 @@
     const filtered = items.filter((it) => {
       if (filter !== 'all' && it.mastery !== filter) return false;
       if (!q) return true;
-      const hay = `${it.word} ${it.meaning} ${it.note || ''} ${it.examples?.[0]?.en || ''}`.toLowerCase();
+      const hay = `${it.word} ${it.reading || ''} ${it.romaji || ''} ${it.meaning} ${it.note || ''} ${it.examples?.[0]?.en || ''}`.toLowerCase();
       return hay.includes(q);
     });
 
@@ -1188,8 +1710,8 @@
     if (!filtered.length) {
       listEl.innerHTML = `
         <div class="tv-empty">
-          <div class="tv-empty-title">${items.length ? '没有匹配的生词' : '生词本还是空的'}</div>
-          <div>在「思考伴读」中单击任意英文单词，或右键点击选择「加入生词本」，系统会自动连同原 AI 思考例句一起收录。</div>
+          <div class="tv-empty-title">${items.length ? '没有匹配的生词' : `${isJa ? '日语' : '英语'}生词本还是空的`}</div>
+          <div>在「思考伴读」中单击任意${isJa ? '日语词汇' : '英文单词'}，或右键点击选择「加入生词本」，系统会自动连同原 AI 思考例句一起收录。</div>
         </div>
       `;
       return;
@@ -1199,6 +1721,7 @@
 
     listEl.innerHTML = filtered
       .map((it) => {
+        const itemLang = it.lang === 'ja' || isJa ? 'ja' : 'en';
         const phone = it.usphone || it.ukphone;
         const ex = it.examples?.[0];
         const nextBtnLabel = it.mastery === 'mastered' ? '移回学习' : '标记已熟';
@@ -1208,13 +1731,24 @@
           .map((t) => `<span class="tv-exam-tag">${escapeHtml(t)}</span>`)
           .join('');
 
+        const metaHtml =
+          itemLang === 'ja'
+            ? `<span class="tv-ja-meta-row">
+                ${it.reading ? `<span class="tv-ja-reading">${escapeHtml(it.reading)}</span>` : ''}
+                ${it.pitchAccent ? `<span class="tv-pitch-tag">${escapeHtml(it.pitchAccent)}</span>` : ''}
+                ${it.romaji ? `<span class="tv-ja-romaji">${escapeHtml(it.romaji)}</span>` : ''}
+              </span>`
+            : phone
+              ? `<span class="tv-phonetic">/${escapeHtml(phone)}/</span>`
+              : '';
+
         return `
           <article class="tv-vocab-card" data-vword="${escapeHtml(it.word)}">
             <div class="tv-vocab-head">
               <div class="tv-vocab-word-row">
                 <span class="tv-vocab-word">${escapeHtml(it.word)}</span>
-                ${phone ? `<span class="tv-phonetic">/${escapeHtml(phone)}/</span>` : ''}
-                <button type="button" class="tv-icon-btn" data-vact="speak" data-word="${escapeHtml(it.word)}" title="朗读发音">🔊</button>
+                ${metaHtml}
+                <button type="button" class="tv-icon-btn" data-vact="speak" data-word="${escapeHtml(it.word)}" data-lang="${itemLang}" title="朗读发音">🔊</button>
               </div>
               <span class="tv-mastery-pill tv-mastery-${escapeHtml(it.mastery || 'new')}">${masteryLabel[it.mastery] || '未熟'}</span>
             </div>
@@ -1223,7 +1757,7 @@
             ${
               ex?.en
                 ? `<div class="tv-vocab-example">
-                    <div>${highlightWordInSentence(ex.en, it.word)}</div>
+                    <div>${highlightWordInSentence(ex.en, it.word, itemLang)}</div>
                     ${ex.zh ? `<div class="tv-vocab-example-zh">${escapeHtml(ex.zh)}</div>` : ''}
                   </div>`
                 : ''
@@ -1285,11 +1819,12 @@
     const stage = $('#review-stage');
     if (!stage) return;
 
+    const isJa = isJapaneseMode();
     if (!state.vocab.items.length) {
       stage.innerHTML = `
         <div class="tv-empty">
-          <div class="tv-empty-title">先去「思考伴读」收藏几个生词吧</div>
-          <div>收藏的单词会连同 AI 思考里的真实英文例句一起进入艾宾浩斯遗忘曲线复习队列。</div>
+          <div class="tv-empty-title">先去「思考伴读」收藏几个${isJa ? '日语' : '英语'}生词吧</div>
+          <div>收藏的单词会连同 AI 思考里的真实${isJa ? '日语' : '英文'}例句一起进入艾宾浩斯遗忘曲线复习队列。</div>
         </div>
       `;
       return;
@@ -1298,7 +1833,7 @@
     if (!state.review.queue.length || state.review.index >= state.review.queue.length) {
       stage.innerHTML = `
         <div class="tv-empty">
-          <div class="tv-empty-title">${state.review.sessionDone > 0 ? `🎉 本轮已完成 ${state.review.sessionDone} 个单词复习！` : '🎉 今日待复习队列已清空！'}</div>
+          <div class="tv-empty-title">${state.review.sessionDone > 0 ? `🎉 本轮已完成 ${state.review.sessionDone} 个${isJa ? '日语' : ''}单词复习！` : `🎉 今日${isJa ? '日语' : ''}待复习队列已清空！`}</div>
           <div style="margin-bottom:14px">遗忘曲线已自动安排下次复习时间，你也可以切换到「自由刷词」继续巩固。</div>
           <button type="button" class="tv-btn-primary" id="btn-start-free-review">进入自由刷词模式</button>
         </div>
@@ -1313,11 +1848,25 @@
 
     const total = state.review.queue.length;
     const current = state.review.queue[state.review.index];
+    const itemLang = current.lang === 'ja' || isJa ? 'ja' : 'en';
     const pct = Math.round(((state.review.index + 1) / total) * 100);
     const ex = current.examples?.[0];
     const phone = current.usphone || current.ukphone;
 
     if (state.review.mode === 'flashcard') {
+      const jaMetaAnswer =
+        itemLang === 'ja' && (current.reading || current.romaji || current.pitchAccent)
+          ? `<div class="tv-ja-answer-meta">
+              ${current.reading ? `<span class="tv-ja-reading">${escapeHtml(current.reading)}</span>` : ''}
+              ${current.pitchAccent ? `<span class="tv-pitch-tag">${escapeHtml(current.pitchAccent)}</span>` : ''}
+              ${current.romaji ? `<span class="tv-ja-romaji">${escapeHtml(current.romaji)}</span>` : ''}
+            </div>`
+          : '';
+      const jlptTagsHtml =
+        itemLang === 'ja' && current.examTags?.length
+          ? `<div class="tv-exam-tags" style="justify-content:center;margin-bottom:8px">${current.examTags.map((t) => `<span class="tv-exam-tag">${escapeHtml(t)}</span>`).join('')}</div>`
+          : '';
+
       stage.innerHTML = `
         <div class="tv-study-card">
           <div class="tv-study-progress">
@@ -1328,22 +1877,24 @@
 
           <div class="tv-flash-word">${escapeHtml(current.word)}</div>
           <div class="tv-flash-phonetic">
-            ${phone ? `<span class="tv-phonetic">/${escapeHtml(phone)}/</span>` : ''}
+            ${itemLang === 'en' && phone ? `<span class="tv-phonetic">/${escapeHtml(phone)}/</span>` : ''}
             <button type="button" class="tv-speak-pill" id="btn-flash-speak">🔊 朗读发音</button>
           </div>
 
           ${
             ex?.en
-              ? `<div class="tv-flash-context">${highlightWordInSentence(ex.en, current.word)}</div>`
+              ? `<div class="tv-flash-context">${highlightWordInSentence(ex.en, current.word, itemLang)}</div>`
               : ''
           }
 
           ${
             !state.review.revealed
               ? `<div style="text-align:center">
-                  <button type="button" class="tv-btn-primary" id="btn-flash-reveal" style="width:100%">显示中文释义（空格键）</button>
+                  <button type="button" class="tv-btn-primary" id="btn-flash-reveal" style="width:100%">显示${itemLang === 'ja' ? '假名读音与中文释义' : '中文释义'}（空格键）</button>
                 </div>`
               : `<div class="tv-flash-answer">
+                  ${jaMetaAnswer}
+                  ${jlptTagsHtml}
                   <div class="tv-flash-meaning">${renderMeaningHtml(current.pos, current.meaning)}</div>
                   ${ex?.zh ? `<div class="tv-muted" style="margin-bottom:6px">例句译文：${escapeHtml(ex.zh)}</div>` : ''}
                   ${current.note ? `<div class="tv-muted">笔记：${escapeHtml(current.note)}</div>` : ''}
@@ -1358,11 +1909,11 @@
         </div>
       `;
 
-      $('#btn-flash-speak')?.addEventListener('click', () => playPronunciation(current.word));
+      $('#btn-flash-speak')?.addEventListener('click', () => playPronunciation(current.word, { lang: itemLang }));
       $('#btn-flash-reveal')?.addEventListener('click', () => {
         state.review.revealed = true;
         renderReview();
-        playPronunciation(current.word);
+        playPronunciation(current.word, { lang: itemLang });
       });
       $$('.tv-rate-btn').forEach((btn) => {
         btn.addEventListener('click', () => submitReviewRating(current.word, btn.dataset.rate));
@@ -1370,19 +1921,68 @@
       return;
     }
 
-    // Dictation / Spelling Mode
+    // Dictation / Spelling Mode (supports forgiving Kanji / Kana / Romaji for Japanese)
+    const jaHintTarget = itemLang === 'ja' ? (current.reading || current.word) : current.word;
     const hintPrefix =
       state.review.dictationHintLen > 0
-        ? current.word.slice(0, state.review.dictationHintLen) +
-          '·'.repeat(Math.max(0, current.word.length - state.review.dictationHintLen))
+        ? itemLang === 'ja'
+          ? (() => {
+              const kanaPart =
+                jaHintTarget.slice(0, state.review.dictationHintLen) +
+                '・'.repeat(Math.max(0, jaHintTarget.length - state.review.dictationHintLen));
+              const romBase = current.romaji || (current.reading ? kanaToRomaji(current.reading) : '');
+              const romLen = Math.min(romBase.length, state.review.dictationHintLen * 2);
+              const romPart = romBase ? ` / ${romBase.slice(0, romLen)}${'·'.repeat(Math.max(0, romBase.length - romLen))}` : '';
+              return `${kanaPart}${romPart}`;
+            })()
+          : current.word.slice(0, state.review.dictationHintLen) +
+            '·'.repeat(Math.max(0, current.word.length - state.review.dictationHintLen))
         : '';
+
+    const dictationResultHtml = state.review.dictationChecked
+      ? itemLang === 'ja'
+        ? `<div class="tv-flash-answer">
+            <div class="tv-spell-diff" style="color:${state.review.dictationCorrect ? 'var(--tv-green)' : 'var(--tv-rose)'}">
+              ${state.review.dictationCorrect ? '✓ ' : '✕ '}${escapeHtml(current.word)}
+            </div>
+            <div class="tv-ja-answer-meta" style="margin-top:6px">
+              ${current.reading ? `<span class="tv-ja-reading">${escapeHtml(current.reading)}</span>` : ''}
+              ${current.pitchAccent ? `<span class="tv-pitch-tag">${escapeHtml(current.pitchAccent)}</span>` : ''}
+              ${current.romaji ? `<span class="tv-ja-romaji">${escapeHtml(current.romaji)}</span>` : ''}
+            </div>
+            ${!state.review.dictationCorrect ? `<div class="tv-muted" style="text-align:center;margin-top:4px">你的输入：${escapeHtml(state.review.dictationInput || '（空）')}</div>` : ''}
+            <div style="text-align:center;margin-top:10px">
+              ${
+                state.review.dictationCorrect
+                  ? `<button type="button" class="tv-btn-primary" id="btn-dict-next-good">✓ 回答正确，进入下一个</button>`
+                  : `<div style="display:flex;gap:8px;justify-content:center">
+                      <button type="button" class="tv-btn-ghost" id="btn-dict-retry">重新输入</button>
+                      <button type="button" class="tv-btn-primary" id="btn-dict-next-again">记为「重来」并继续</button>
+                    </div>`
+              }
+            </div>
+          </div>`
+        : `<div class="tv-flash-answer">
+            <div class="tv-spell-diff">${renderSpellingDiff(current.word, state.review.dictationInput)}</div>
+            <div style="text-align:center;margin-top:10px">
+              ${
+                state.review.dictationCorrect
+                  ? `<button type="button" class="tv-btn-primary" id="btn-dict-next-good">✓ 拼写正确，进入下一个</button>`
+                  : `<div style="display:flex;gap:8px;justify-content:center">
+                      <button type="button" class="tv-btn-ghost" id="btn-dict-retry">重新拼写</button>
+                      <button type="button" class="tv-btn-primary" id="btn-dict-next-again">记为「重来」并继续</button>
+                    </div>`
+              }
+            </div>
+          </div>`
+      : '';
 
     stage.innerHTML = `
       <div class="tv-study-card">
         <div class="tv-study-progress">
           <span class="tv-tabular">听写 ${state.review.index + 1} / ${total}</span>
           <div class="tv-progress-track"><div class="tv-progress-fill" style="width:${pct}%"></div></div>
-          <span>${current.word.length} 字母</span>
+          <span>${jaHintTarget.length} ${itemLang === 'ja' ? '假名/字' : '字母'}</span>
         </div>
 
         <div style="text-align:center;margin:10px 0 12px">
@@ -1395,41 +1995,26 @@
         ${
           ex?.en
             ? `<div class="tv-flash-context" style="margin-top:10px">
-                <div>${maskWordInSentence(ex.en, current.word)}</div>
+                <div>${maskWordInSentence(ex.en, current.word, itemLang)}</div>
                 ${ex.zh ? `<div class="tv-vocab-example-zh">${escapeHtml(ex.zh)}</div>` : ''}
               </div>`
             : ''
         }
 
         <form id="dictation-form" class="tv-dictation-form">
-          <input id="dictation-input" class="tv-input" type="text" value="${escapeHtml(state.review.dictationInput)}" placeholder="输入你听到的英文单词，回车核对…" autocomplete="off" spellcheck="false">
+          <input id="dictation-input" class="tv-input" type="text" value="${escapeHtml(state.review.dictationInput)}" placeholder="${itemLang === 'ja' ? '输入日语汉字、平假名、片假名或罗马音，回车核对…' : '输入你听到的英文单词，回车核对…'}" autocomplete="off" spellcheck="false">
           <button type="submit" class="tv-btn-primary">核对</button>
           <button type="button" id="btn-dict-hint" class="tv-btn-ghost">提示</button>
         </form>
 
-        ${
-          state.review.dictationChecked
-            ? `<div class="tv-flash-answer">
-                <div class="tv-spell-diff">${renderSpellingDiff(current.word, state.review.dictationInput)}</div>
-                <div style="text-align:center;margin-top:10px">
-                  ${
-                    state.review.dictationCorrect
-                      ? `<button type="button" class="tv-btn-primary" id="btn-dict-next-good">✓ 拼写正确，进入下一个</button>`
-                      : `<div style="display:flex;gap:8px;justify-content:center">
-                          <button type="button" class="tv-btn-ghost" id="btn-dict-retry">重新拼写</button>
-                          <button type="button" class="tv-btn-primary" id="btn-dict-next-again">记为「重来」并继续</button>
-                        </div>`
-                  }
-                </div>
-              </div>`
-            : ''
-        }
+        ${dictationResultHtml}
       </div>
     `;
 
-    $('#btn-dict-speak')?.addEventListener('click', () => playPronunciation(current.word));
+    $('#btn-dict-speak')?.addEventListener('click', () => playPronunciation(current.word, { lang: itemLang }));
     $('#btn-dict-hint')?.addEventListener('click', () => {
-      state.review.dictationHintLen = Math.min(current.word.length, state.review.dictationHintLen + 2);
+      const step = itemLang === 'ja' ? 1 : 2;
+      state.review.dictationHintLen = Math.min(jaHintTarget.length, state.review.dictationHintLen + step);
       renderReview();
     });
     $('#dictation-form')?.addEventListener('submit', (e) => {
@@ -1437,7 +2022,10 @@
       const val = ($('#dictation-input')?.value || '').trim();
       state.review.dictationInput = val;
       state.review.dictationChecked = true;
-      state.review.dictationCorrect = val.toLowerCase() === current.word.trim().toLowerCase();
+      state.review.dictationCorrect =
+        itemLang === 'ja'
+          ? isJapaneseDictationMatch(val, current)
+          : val.toLowerCase() === current.word.trim().toLowerCase();
       renderReview();
     });
     $('#btn-dict-retry')?.addEventListener('click', () => {
@@ -1458,9 +2046,10 @@
 
   async function submitReviewRating(word, rating) {
     try {
+      const lang = state.settings.studyLang || 'en';
       const res = await apiFetch('/api/vocab/review', {
         method: 'POST',
-        body: { word, rating },
+        body: { word, rating, lang },
       });
       state.vocab.stats = res.stats;
       if (Array.isArray(res.duePreview)) state.vocab.duePreview = res.duePreview;
@@ -1483,7 +2072,8 @@
       state.review.dictationHintLen = 0;
       renderReview();
       if (state.review.mode === 'dictation' && state.review.queue[state.review.index]) {
-        playPronunciation(state.review.queue[state.review.index].word);
+        const nextItem = state.review.queue[state.review.index];
+        playPronunciation(nextItem.word, { lang: nextItem.lang || lang });
       }
     } catch (err) {
       showToast(`提交复习记录失败: ${err.message}`);
@@ -1510,6 +2100,10 @@
 
   function renderSettingsForm() {
     const s = state.settings;
+    const studyLangEl = $('#set-study-lang');
+    if (studyLangEl) studyLangEl.value = s.studyLang === 'ja' ? 'ja' : 'en';
+    const furiEl = $('#set-show-furigana');
+    if (furiEl) furiEl.checked = s.showFurigana !== false;
     $('#set-conversation-scope').value = s.conversationScope === 'all' ? 'all' : 'current';
     $('#set-thought-sort').value = s.thoughtSortOrder === 'asc' ? 'asc' : 'desc';
     const autoCheckEl = $('#set-auto-check-updates');
@@ -1529,6 +2123,11 @@
     $('#set-speech-rate').value = String(s.speechRate || 1);
     $('#system-voice-field').hidden = (s.voiceEngine || 'auto') !== 'system';
     populateSystemVoiceSelect();
+    const jaVoiceEl = $('#set-ja-voice-engine');
+    if (jaVoiceEl) jaVoiceEl.value = s.jaVoiceEngine || 'auto';
+    const jaSysField = $('#ja-system-voice-field');
+    if (jaSysField) jaSysField.hidden = (s.jaVoiceEngine || 'auto') !== 'system';
+    populateJapaneseSystemVoiceSelect();
     $('#set-autospeak').checked = Boolean(s.autoSpeak);
     $('#set-core-hints').checked = Boolean(s.showCoreHints);
     $('#set-provider').value = s.provider === 'llm' ? 'llm' : 'free';
@@ -1871,7 +2470,7 @@
 
     const bodyEl = $('#pop-body');
     if (loading) {
-      bodyEl.innerHTML = '<div class="tv-muted">正在查询释义与音标…</div>';
+      bodyEl.innerHTML = `<div class="tv-muted">${isJapaneseMode() ? '正在查询日语释义与假名读音…' : '正在查询释义与音标…'}</div>`;
       return;
     }
 
@@ -1880,8 +2479,16 @@
       return;
     }
 
-    const phoneticsHtml =
-      data.usphone || data.ukphone || data.isSingleWord
+    const isJaEntry = data.lang === 'ja';
+    const phoneticsHtml = isJaEntry
+      ? `<div class="tv-pop-phonetics">
+          ${data.reading ? `<span class="tv-ja-reading">${escapeHtml(data.reading)}</span>` : ''}
+          ${data.pitchAccent ? `<span class="tv-pitch-tag" title="日语声调核">${escapeHtml(data.pitchAccent)}</span>` : ''}
+          ${data.romaji ? `<span class="tv-ja-romaji">${escapeHtml(data.romaji)}</span>` : ''}
+          <button type="button" class="tv-speak-pill" data-pop-speak-ja="normal">🔊 日语朗读</button>
+          <button type="button" class="tv-speak-pill" data-pop-speak-ja="slow" title="0.75x 慢速跟读">🐢 慢速</button>
+        </div>`
+      : data.usphone || data.ukphone || data.isSingleWord
         ? `<div class="tv-pop-phonetics">
             <button type="button" class="tv-speak-pill" data-pop-speak="us">🔊 美 ${data.usphone ? `/${escapeHtml(data.usphone)}/` : ''}</button>
             <button type="button" class="tv-speak-pill" data-pop-speak="uk">🔊 英 ${data.ukphone ? `/${escapeHtml(data.ukphone)}/` : ''}</button>
@@ -1916,7 +2523,7 @@
     const ctxHtml = ctxEn
       ? `<div class="tv-pop-context">
           <div class="tv-muted" style="margin-bottom:3px">所在 AI 思考语境：</div>
-          <div>${highlightWordInSentence(ctxEn, data.word || term)}</div>
+          <div>${highlightWordInSentence(ctxEn, data.word || term, isJaEntry ? 'ja' : 'en')}</div>
           ${ctxZh ? `<div class="tv-vocab-example-zh">${escapeHtml(ctxZh)}</div>` : ''}
         </div>`
       : '';
@@ -1929,6 +2536,14 @@
 
     bodyEl.innerHTML = `${phoneticsHtml}${tagsHtml}${defsHtml}${wfsHtml}${ctxHtml}${explainBlock}`;
 
+    bodyEl.querySelectorAll('[data-pop-speak-ja]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.popSpeakJa;
+        const rate = mode === 'slow' ? 0.75 : state.settings.speechRate || 1.0;
+        playPronunciation(data.word || term, { lang: 'ja', rate });
+      });
+    });
+
     bodyEl.querySelectorAll('[data-pop-speak]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const acc = btn.dataset.popSpeak;
@@ -1940,13 +2555,13 @@
               : acc === 'uk'
                 ? (data.isSingleWord ? 'youdao-uk' : 'google-uk')
                 : (data.isSingleWord ? 'youdao-us' : 'google-us');
-        playPronunciation(data.word || term, { accent: acc, voice: explicitVoice });
+        playPronunciation(data.word || term, { lang: 'en', accent: acc, voice: explicitVoice });
       });
     });
     $('#btn-pop-explain')?.addEventListener('click', () => runPopoverExplain());
   }
 
-  async function openLookupPopover({ term, sentence = '', sentenceZh = '', x = 160, y = 140, autoExplain = false }) {
+  async function openLookupPopover({ term, sentence = '', sentenceZh = '', rawEn = '', x = 160, y = 140, autoExplain = false }) {
     const clean = String(term || '').trim();
     if (!clean) return;
     closeMenus({ keepPopover: true });
@@ -1956,6 +2571,7 @@
       term: clean,
       sentence,
       sentenceZh,
+      rawEn,
       data: null,
       loading: true,
       explainText: '',
@@ -1966,13 +2582,14 @@
     renderPopover();
     positionFloatingEl(pop, x, y);
 
+    const reqLang = hasJapaneseKana(clean) ? 'ja' : state.settings.studyLang || 'en';
     if (state.settings.autoSpeak) {
-      playPronunciation(clean);
+      playPronunciation(clean, { lang: reqLang });
     }
 
     try {
       const info = await apiFetch('/api/dict', {
-        query: { word: clean, sentence: sentenceZh ? '' : sentence },
+        query: { word: clean, sentence: sentenceZh ? '' : sentence, lang: reqLang },
       });
       state.popover.data = info;
       state.popover.loading = false;
@@ -1993,11 +2610,14 @@
     state.popover.explainLoading = true;
     renderPopover();
     try {
+      const lang = state.popover.data?.lang || state.settings.studyLang || 'en';
       const res = await apiFetch('/api/translate', {
         method: 'POST',
         body: {
           text: state.popover.term,
           contextSentence: state.popover.sentence,
+          rawEn: state.popover.rawEn || '',
+          studyLang: lang,
           explain: Boolean(state.settings.llm?.apiKey),
         },
       });
@@ -2015,39 +2635,49 @@
     }
   }
 
-  async function saveTermToVocab({ term, sentence = '', sentenceZh = '', dictData = null }) {
+  async function saveTermToVocab({ term, sentence = '', sentenceZh = '', rawEn = '', dictData = null }) {
     const clean = String(term || '').trim();
     if (!clean) return;
+    const reqLang = dictData?.lang || (hasJapaneseKana(clean) ? 'ja' : state.settings.studyLang || 'en');
     let info = dictData;
     if (!info) {
       try {
         info = await apiFetch('/api/dict', {
-          query: { word: clean, sentence: sentenceZh ? '' : sentence },
+          query: { word: clean, sentence: sentenceZh ? '' : sentence, lang: reqLang },
         });
       } catch {
-        info = { word: clean, primaryMeaning: '' };
+        info = { word: clean, lang: reqLang, primaryMeaning: '' };
       }
     }
+    const itemLang = info.lang || reqLang;
     try {
       const res = await apiFetch('/api/vocab', {
         method: 'POST',
         body: {
+          lang: itemLang,
           word: info.word || clean,
           lemma: info.lemma || clean.toLowerCase(),
           usphone: info.usphone || '',
           ukphone: info.ukphone || '',
+          reading: info.reading || '',
+          katakana: info.katakana || '',
+          romaji: info.romaji || '',
+          pitchAccent: info.pitchAccent || '',
           pos: info.primaryPos || '',
           meaning: info.primaryMeaning || '',
           examTags: info.examTags || [],
           exampleEn: sentence || info.contextEn || '',
           exampleZh: sentenceZh || info.contextZh || '',
+          exampleRawEn: rawEn || '',
           conversationId: state.conversationId,
         },
       });
-      state.vocab.stats = res.stats;
-      if (Array.isArray(res.duePreview)) {
-        state.vocab.duePreview = res.duePreview;
-        if (res.duePreview.length > 0) state.miniReview.dismissed = false;
+      if (itemLang === (state.settings.studyLang || 'en')) {
+        state.vocab.stats = res.stats;
+        if (Array.isArray(res.duePreview)) {
+          state.vocab.duePreview = res.duePreview;
+          if (res.duePreview.length > 0) state.miniReview.dismissed = false;
+        }
       }
       if (state.popover.open && state.popover.data) {
         state.popover.data.inVocab = true;
@@ -2056,21 +2686,31 @@
       }
       await loadVocab();
       // Update vocab highlight index in reader immediately without re-fetching translation
-      if (res.item) {
+      if (res.item && itemLang === (state.settings.studyLang || 'en')) {
         const k = res.item.word.toLowerCase();
         const l = (res.item.lemma || k).toLowerCase();
         const entry = {
           word: res.item.word,
+          lang: itemLang,
           lemma: l,
           mastery: res.item.mastery,
           meaning: res.item.meaning,
           usphone: res.item.usphone,
+          reading: res.item.reading || '',
+          romaji: res.item.romaji || '',
+          pitchAccent: res.item.pitchAccent || '',
         };
         state.thoughts.vocabIndex[k] = entry;
         state.thoughts.vocabIndex[l] = entry;
         renderReader();
       }
-      showToast(res.created ? `已加入生词本：${res.item.word}` : `已更新生词本：${res.item.word}`);
+      const spaceHint =
+        itemLang !== (state.settings.studyLang || 'en')
+          ? `（已存入${itemLang === 'ja' ? '日语' : '英语'}空间）`
+          : '';
+      showToast(
+        `${res.created ? '已加入生词本' : '已更新生词本'}：${res.item.word}${spaceHint}`
+      );
     } catch (err) {
       showToast(`保存失败：${err.message}`);
     }
@@ -2137,10 +2777,12 @@
     if (!silent) renderReader();
 
     try {
+      const studyLang = state.settings.studyLang === 'ja' ? 'ja' : 'en';
       const data = await apiFetch('/api/thoughts', {
         query: {
           conversationId: followActive ? '' : state.conversationId,
           followActive: followActive ? '1' : '0',
+          studyLang,
           sort: state.settings.thoughtSortOrder === 'asc' ? 'asc' : 'desc',
           translate: state.settings.readingMode === 'en' ? '0' : '1',
           force: force ? '1' : '0',
@@ -2152,6 +2794,7 @@
       if (conversationSwitched) {
         state.conversationId = resolvedCid;
         state.revealedBlurKeys.clear();
+        state.expandedRawEnSteps.clear();
       }
       if (data.conversationMeta) {
         state.currentConversation = data.conversationMeta;
@@ -2162,15 +2805,18 @@
 
       const prevOrder = state.thoughts.sortOrder || '';
       const nextOrder = data.sortOrder || state.settings.thoughtSortOrder || 'desc';
+      const langChanged = (state.thoughts.studyLang || '') !== studyLang;
       const changed =
         force ||
         conversationSwitched ||
+        langChanged ||
         prevOrder !== nextOrder ||
         data.mtimeMs !== state.thoughts.mtimeMs ||
         data.blocks.length !== state.thoughts.blocks.length ||
         !silent;
 
       state.thoughts = {
+        studyLang,
         mtimeMs: data.mtimeMs || 0,
         sortOrder: nextOrder,
         blocks: data.blocks || [],
@@ -2196,13 +2842,56 @@
   }
 
   async function loadVocab() {
-    const data = await apiFetch('/api/vocab');
+    const lang = state.settings.studyLang === 'ja' ? 'ja' : 'en';
+    const data = await apiFetch('/api/vocab', { query: { lang } });
     state.vocab.items = data.items || [];
     state.vocab.stats = data.stats || state.vocab.stats;
     if (Array.isArray(data.duePreview)) state.vocab.duePreview = data.duePreview;
     if (state.activeTab === 'vocab') renderVocab();
     renderMiniReview();
     renderHeaderState();
+  }
+
+  async function switchStudyLang(nextLang) {
+    const target = nextLang === 'ja' ? 'ja' : 'en';
+    if (state.settings.studyLang === target) return;
+    stopSpeaking();
+    closeMenus();
+    state.settings.studyLang = target;
+    state.revealedBlurKeys.clear();
+    state.expandedRawEnSteps.clear();
+    state.miniReview.expanded = false;
+    state.miniReview.dismissed = false;
+    state.miniReview.revealed = false;
+    state.miniReview.currentWord = '';
+    state.miniReview.clearedFlash = false;
+    renderHeaderState();
+    renderSettingsForm();
+    try {
+      const res = await apiFetch('/api/settings', {
+        method: 'POST',
+        body: { studyLang: target },
+      });
+      state.settings = res.settings;
+      await loadVocab();
+      if (state.activeTab === 'reader') {
+        await loadThoughts({ silent: false });
+      } else if (state.activeTab === 'review') {
+        rebuildReviewQueue();
+        renderReview();
+      } else if (state.activeTab === 'vocab') {
+        renderVocab();
+      }
+      renderHeaderState();
+      renderSettingsForm();
+      showToast(
+        target === 'ja'
+          ? '已切换至日语空间（日中伴读 · 假名注音 · 独立日语生词本）'
+          : '已切换至英语空间（英中伴读 · 独立英语生词本）'
+      );
+    } catch (err) {
+      showToast(`切换学习语种失败：${err.message}`);
+    }
   }
 
   async function syncHostConversationIfNeeded() {
@@ -2253,12 +2942,13 @@
   // -------------------------------------------------------------------------
   function findParaContext(node) {
     const group = node?.closest ? node.closest('.tv-para-group') : node?.parentElement?.closest('.tv-para-group');
-    if (!group) return { en: '', zh: '' };
+    if (!group) return { en: '', rawEn: '', zh: '' };
     const stepIdx = Number(group.dataset.step);
     const pIdx = Number(group.dataset.pidx);
     const block = state.thoughts.blocks.find((b) => b.stepIndex === stepIdx);
     const para = block?.paragraphs?.[pIdx];
-    return { en: para?.en || '', zh: para?.zh || '' };
+    const studyText = isJapaneseMode() ? (para?.study || para?.en || '') : (para?.en || '');
+    return { en: studyText, rawEn: para?.en || '', zh: para?.zh || '' };
   }
 
   async function switchTab(nextTab) {
@@ -2286,6 +2976,11 @@
   }
 
   function bindEvents() {
+    // Study Language Quick Switcher (EN / JA)
+    $$('#study-lang-seg button').forEach((btn) => {
+      btn.addEventListener('click', () => switchStudyLang(btn.dataset.studyLang));
+    });
+
     // Tabs
     $$('.tv-tab').forEach((tabBtn) => {
       tabBtn.addEventListener('click', () => switchTab(tabBtn.dataset.tab));
@@ -2435,9 +3130,12 @@
         state.miniReview.revealed = true;
         renderMiniReview();
         const cur = state.vocab.duePreview[0];
-        if (cur && state.settings.autoSpeak) playPronunciation(cur.word);
+        if (cur && state.settings.autoSpeak) playPronunciation(cur.word, { lang: cur.lang || state.settings.studyLang });
       } else if (act === 'speak') {
-        playPronunciation(actBtn.dataset.word || state.vocab.duePreview[0]?.word || '');
+        const cur = state.vocab.duePreview[0];
+        playPronunciation(actBtn.dataset.word || cur?.word || '', {
+          lang: actBtn.dataset.lang || cur?.lang || state.settings.studyLang,
+        });
       } else if (act === 'goto-review') {
         await switchTab('review');
       }
@@ -2455,6 +3153,20 @@
           await loadThoughts({ silent: false });
         }
       });
+    });
+
+    // Furigana toggle (Japanese mode)
+    $('#btn-furigana-toggle')?.addEventListener('click', async () => {
+      const next = state.settings.showFurigana === false;
+      state.settings.showFurigana = next;
+      renderHeaderState();
+      renderSettingsForm();
+      try {
+        await apiFetch('/api/settings', { method: 'POST', body: { showFurigana: next } });
+        showToast(next ? '已显示日语汉字假名注音' : '已隐藏假名注音（盲读挑战）');
+      } catch (err) {
+        showToast(`保存注音设置失败：${err.message}`);
+      }
     });
 
     // Thought sort order quick toggle
@@ -2503,6 +3215,18 @@
         return;
       }
 
+      // 0.5 Toggle collapsible original English reference in Japanese mode
+      const rawEnBtn = e.target.closest('[data-toggle-raw-en]');
+      if (rawEnBtn) {
+        const stepIdx = Number(rawEnBtn.dataset.toggleRawEn);
+        if (Number.isFinite(stepIdx)) {
+          if (state.expandedRawEnSteps.has(stepIdx)) state.expandedRawEnSteps.delete(stepIdx);
+          else state.expandedRawEnSteps.add(stepIdx);
+          renderReader();
+        }
+        return;
+      }
+
       // 1. Toggle blur reveal on Chinese paragraph
       const blurEl = e.target.closest('.tv-para-zh.is-blurred');
       if (blurEl) {
@@ -2515,7 +3239,7 @@
 
       // 2. If user just finished dragging a text selection, let mouseup handle selection bar
       const sel = window.getSelection()?.toString().trim();
-      if (sel && sel.includes(' ')) return;
+      if (sel && (sel.includes(' ') || (isJapaneseMode() && sel.length >= 2))) return;
 
       // 3. Single-click word lookup
       const tok = e.target.closest('.w-tok');
@@ -2528,6 +3252,7 @@
           term: word,
           sentence,
           sentenceZh: ctx.zh,
+          rawEn: ctx.rawEn,
           x: rect.left,
           y: rect.bottom,
         });
@@ -2544,20 +3269,21 @@
           $('#selection-bar').hidden = true;
           return;
         }
-        // Only trigger floating selection bar for multi-word phrase or explicit drag inside .tv-para-en
+        // Only trigger floating selection bar for explicit drag inside .tv-para-en
         const anchorEl = selObj.anchorNode?.parentElement;
         if (!anchorEl?.closest('.tv-para-en')) {
           $('#selection-bar').hidden = true;
           return;
         }
-        if (!selectedText.includes(' ') && selectedText.length < 22) {
-          return; // single word click already handled cleanly
+        if (!isJapaneseMode() && !selectedText.includes(' ') && selectedText.length < 22) {
+          return; // single English word click already handled cleanly
         }
         const ctx = findParaContext(anchorEl);
         state.contextTarget = {
           term: selectedText,
           sentence: extractSentenceAround(ctx.en, selectedText),
           sentenceZh: ctx.zh,
+          rawEn: ctx.rawEn,
           x: e.clientX,
           y: e.clientY,
         };
@@ -2582,6 +3308,7 @@
         term,
         sentence: extractSentenceAround(ctx.en, term),
         sentenceZh: ctx.zh,
+        rawEn: ctx.rawEn,
         x: e.clientX,
         y: e.clientY,
       };
@@ -2633,6 +3360,7 @@
         term: state.popover.data?.word || state.popover.term,
         sentence: state.popover.sentence,
         sentenceZh: state.popover.sentenceZh,
+        rawEn: state.popover.rawEn,
         dictData: state.popover.data,
       });
     });
@@ -2673,7 +3401,7 @@
           e.preventDefault();
           state.review.revealed = true;
           renderReview();
-          playPronunciation(current.word);
+          playPronunciation(current.word, { lang: current.lang || state.settings.studyLang });
         } else if (state.review.revealed) {
           const map = { '1': 'again', '2': 'hard', '3': 'good', '4': 'easy' };
           if (map[e.key]) {
@@ -2711,12 +3439,13 @@
       if (!btn) return;
       const act = btn.dataset.vact;
       const word = btn.dataset.word;
+      const lang = btn.dataset.lang || state.settings.studyLang || 'en';
       if (act === 'speak') {
-        playPronunciation(word);
+        playPronunciation(word, { lang });
       } else if (act === 'mastery') {
         const res = await apiFetch('/api/vocab/update', {
           method: 'POST',
-          body: { word, mastery: btn.dataset.next },
+          body: { word, mastery: btn.dataset.next, lang },
         });
         state.vocab.stats = res.stats;
         await loadVocab();
@@ -2725,7 +3454,7 @@
       } else if (act === 'delete') {
         const res = await apiFetch('/api/vocab/delete', {
           method: 'POST',
-          body: { word },
+          body: { word, lang },
         });
         state.vocab.stats = res.stats;
         await loadVocab();
@@ -2738,7 +3467,10 @@
     $$('[data-export]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         try {
-          const res = await apiFetch('/api/vocab/export', { query: { format: btn.dataset.export } });
+          const lang = state.settings.studyLang === 'ja' ? 'ja' : 'en';
+          const res = await apiFetch('/api/vocab/export', {
+            query: { format: btn.dataset.export, lang },
+          });
           const blob = new Blob([res.content], { type: res.mimeType });
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
@@ -2762,7 +3494,8 @@
         state.review.dictationInput = '';
         renderReview();
         if (state.review.mode === 'dictation' && state.review.queue[state.review.index]) {
-          playPronunciation(state.review.queue[state.review.index].word);
+          const cur = state.review.queue[state.review.index];
+          playPronunciation(cur.word, { lang: cur.lang || state.settings.studyLang });
         }
       });
     });
@@ -2803,6 +3536,12 @@
       if (e.target.value === 'system') populateSystemVoiceSelect();
     });
 
+    $('#set-ja-voice-engine')?.addEventListener('change', (e) => {
+      const f = $('#ja-system-voice-field');
+      if (f) f.hidden = e.target.value !== 'system';
+      if (e.target.value === 'system') populateJapaneseSystemVoiceSelect();
+    });
+
     $('#set-theme-mode')?.addEventListener('change', (e) => {
       state.settings.themeMode = e.target.value;
       syncHostTheme();
@@ -2814,16 +3553,32 @@
       const accent = $('#set-accent').value;
       const rate = Number($('#set-speech-rate').value) || 1.0;
       state.settings.systemVoiceName = $('#set-system-voice')?.value || '';
-      status.textContent = '正在加载试听语音…';
+      status.textContent = '正在加载试听英语语音…';
       const out = await playPronunciation(
         'Evaluating the bilingual thinking companion with multi-voice support.',
-        { voice, accent, rate }
+        { lang: 'en', voice, accent, rate }
       );
-      status.textContent = out ? `✓ 播放完成 (${out.voiceUsed})` : '播放失败';
+      status.textContent = out ? `✓ 英语播放完成 (${out.voiceUsed})` : '播放失败';
+    });
+
+    $('#btn-test-ja-voice')?.addEventListener('click', async () => {
+      const status = $('#voice-test-status');
+      const voice = $('#set-ja-voice-engine')?.value || 'auto';
+      const rate = Number($('#set-speech-rate').value) || 1.0;
+      state.settings.jaSystemVoiceName = $('#set-ja-system-voice')?.value || '';
+      status.textContent = '正在加载试听日语语音…';
+      const out = await playPronunciation(
+        '設定ファイルの構造を確認して、テストを実行します。',
+        { lang: 'ja', voice, rate }
+      );
+      status.textContent = out ? `✓ 日语播放完成 (${out.voiceUsed})` : '播放失败';
     });
 
     if (typeof window.speechSynthesis !== 'undefined' && typeof window.speechSynthesis.addEventListener === 'function') {
-      window.speechSynthesis.addEventListener('voiceschanged', populateSystemVoiceSelect);
+      window.speechSynthesis.addEventListener('voiceschanged', () => {
+        populateSystemVoiceSelect();
+        populateJapaneseSystemVoiceSelect();
+      });
     }
 
     const LLM_PRESETS = {
@@ -2850,7 +3605,10 @@
         const prevScope = state.settings.conversationScope;
         const prevSortOrder = state.settings.thoughtSortOrder;
         const prevTargetLang = state.settings.targetLang;
+        const prevStudyLang = state.settings.studyLang;
         const patch = {
+          studyLang: $('#set-study-lang') ? $('#set-study-lang').value : state.settings.studyLang || 'en',
+          showFurigana: $('#set-show-furigana') ? $('#set-show-furigana').checked : true,
           conversationScope: $('#set-conversation-scope').value,
           thoughtSortOrder: $('#set-thought-sort').value,
           autoCheckUpdates: $('#set-auto-check-updates') ? $('#set-auto-check-updates').checked : true,
@@ -2865,6 +3623,8 @@
           voiceEngine: $('#set-voice-engine').value,
           accent: $('#set-accent').value,
           systemVoiceName: $('#set-system-voice')?.value || '',
+          jaVoiceEngine: $('#set-ja-voice-engine') ? $('#set-ja-voice-engine').value : 'auto',
+          jaSystemVoiceName: $('#set-ja-system-voice')?.value || '',
           speechRate: Number($('#set-speech-rate').value) || 1.0,
           autoSpeak: $('#set-autospeak').checked,
           showCoreHints: $('#set-core-hints').checked,
@@ -2886,7 +3646,12 @@
         renderHeaderState();
         $('#settings-save-msg').textContent = '✓ 已保存并即时生效';
         showToast('设置已保存');
-        if (prevScope !== state.settings.conversationScope) {
+        if (prevStudyLang !== state.settings.studyLang) {
+          state.revealedBlurKeys.clear();
+          state.expandedRawEnSteps.clear();
+          await loadVocab();
+          await loadThoughts({ force: false, silent: false });
+        } else if (prevScope !== state.settings.conversationScope) {
           await loadBootstrap({ resetSelection: state.settings.conversationScope === 'current' });
           await loadThoughts({ force: false, silent: false });
         } else if (prevTargetLang !== state.settings.targetLang) {

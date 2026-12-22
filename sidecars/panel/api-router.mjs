@@ -1,15 +1,20 @@
 import { CORE_VOCAB } from '../../lib/core-vocab.mjs';
 import { fetchPronunciationAudio, lookupTerm } from '../../lib/dictionary.mjs';
+import { JA_CORE_VOCAB } from '../../lib/ja-core-vocab.mjs';
+import { annotateJapaneseParagraphs, detectTextLang } from '../../lib/ja-utils.mjs';
 import { getDataDir } from '../../lib/paths.mjs';
 import { detectSystemProxyUrl } from '../../lib/proxy-fetch.mjs';
 import { calculateSm2, exportVocab, getDueVocabItems } from '../../lib/sm2.mjs';
 import {
+  clearFuriganaCache,
   clearTranslationCache,
   deleteVocabItem,
+  filterVocabItemsByLang,
   getCacheStats,
   getSettings,
   getVocabStore,
   normalizeVocabKey,
+  normalizeVocabLang,
   updateSettings,
   updateVocabItem,
   upsertVocabItem,
@@ -23,6 +28,7 @@ import {
 } from '../../lib/transcript.mjs';
 import {
   isMostlyChinese,
+  resolveNativeTargetLang,
   testLlmConnection,
   translateParagraphs,
   translateSelection,
@@ -95,13 +101,24 @@ function computeVocabStats(items) {
   };
 }
 
+function resolveRequestLang(params, settings) {
+  if (params?.lang === 'ja' || params?.lang === 'en') return params.lang;
+  if (params?.studyLang === 'ja' || params?.studyLang === 'en') return params.studyLang;
+  return settings?.studyLang === 'ja' ? 'ja' : 'en';
+}
+
 function buildDuePreview(items, limit = 20) {
   return getDueVocabItems(items)
     .slice(0, limit)
     .map((it) => ({
       word: it.word,
+      lang: normalizeVocabLang(it.lang, it.word),
       usphone: it.usphone || '',
       ukphone: it.ukphone || '',
+      reading: it.reading || '',
+      romaji: it.romaji || '',
+      pitchAccent: it.pitchAccent || '',
+      examTags: Array.isArray(it.examTags) ? it.examTags : [],
       pos: it.pos || '',
       meaning: it.meaning || '',
       mastery: it.mastery || 'new',
@@ -160,17 +177,22 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
         }
       }
 
+      const activeLang = resolveRequestLang(params, settings);
+      const scopedVocabItems = filterVocabItemsByLang(vocab.items, activeLang);
+
       return jsonResponse(200, {
         settings,
+        studyLang: activeLang,
         conversations,
         currentConversation,
         activeConversationId,
         hostBound,
-        vocabStats: computeVocabStats(vocab.items),
-        duePreview: buildDuePreview(vocab.items),
+        vocabStats: computeVocabStats(scopedVocabItems),
+        duePreview: buildDuePreview(scopedVocabItems),
         cacheStats: getCacheStats(),
         detectedProxy: detectSystemProxyUrl(),
         coreVocabCount: Object.keys(CORE_VOCAB).length,
+        jaCoreVocabCount: Object.keys(JA_CORE_VOCAB).length,
         dataDir: getDataDir(),
         currentVersion: getInstalledVersion(),
         updateSummary: getCachedUpdateStatus({ settings }),
@@ -179,6 +201,8 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
 
     if (pathname === '/api/thoughts' && upper === 'GET') {
       const settings = getSettings();
+      const studyLang = resolveRequestLang(params, settings);
+      const nativeTarget = resolveNativeTargetLang({ ...settings, studyLang });
       const followActive = String(params.followActive ?? '0') === '1';
       let cid = followActive ? '' : String(params.conversationId || '').trim();
       let conversationMeta = null;
@@ -205,8 +229,10 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
       const forceRefresh = String(params.force ?? '0') === '1';
 
       const vocab = getVocabStore();
-      const { index: vocabIndex, knownLemmas } = buildVocabLookupIndex(vocab.items);
-      const coreHints = extractCoreHintsForBlocks(blocks, knownLemmas);
+      const scopedVocabItems = filterVocabItemsByLang(vocab.items, studyLang);
+      const { index: vocabIndex, knownLemmas } = buildVocabLookupIndex(scopedVocabItems, {
+        lang: studyLang,
+      });
 
       // Collect all paragraphs across blocks for batched cached translation
       const allParas = [];
@@ -216,24 +242,153 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
         for (let pIdx = 0; pIdx < block.paragraphs.length; pIdx += 1) {
           const text = block.paragraphs[pIdx];
           const isCode = /^```[\s\S]*```$/.test(text.trim());
-          paraMap.push({ bIdx, pIdx, isCode, text });
+          const pLang = isCode ? 'other' : detectTextLang(text);
+          paraMap.push({ bIdx, pIdx, isCode, text, sourceLang: pLang });
           allParas.push(text);
         }
       }
 
+      let studyTexts = [...allParas];
       let translations = new Array(allParas.length).fill('');
+      let jaTokenLists = new Array(allParas.length).fill(null);
       let engine = 'none';
       let translationError = '';
 
-      if (shouldTranslate && allParas.length > 0) {
+      if (studyLang === 'ja' && allParas.length > 0) {
+        const enIndices = [];
+        const enTexts = [];
+        const jaIndices = [];
+        const jaTexts = [];
+
+        for (let i = 0; i < paraMap.length; i += 1) {
+          const entry = paraMap[i];
+          if (entry.isCode) continue;
+          if (entry.sourceLang === 'ja') {
+            jaIndices.push(i);
+            jaTexts.push(entry.text);
+          } else {
+            enIndices.push(i);
+            enTexts.push(entry.text);
+          }
+        }
+
+        const tasks = [];
+        // 1. EN -> JA (learning study text)
+        if (enTexts.length > 0) {
+          tasks.push(
+            translateParagraphs(enTexts, {
+              settings,
+              sourceLang: 'en',
+              targetLang: 'ja',
+              forceRefresh,
+              timeoutMs: 6500,
+            }).then((res) => ({ kind: 'en2ja', res }))
+          );
+        }
+        // 2. EN -> Native (Chinese reference)
+        if (shouldTranslate && enTexts.length > 0) {
+          tasks.push(
+            translateParagraphs(enTexts, {
+              settings,
+              sourceLang: 'en',
+              targetLang: nativeTarget,
+              forceRefresh,
+              timeoutMs: 6500,
+            }).then((res) => ({ kind: 'en2zh', res }))
+          );
+        }
+        // 3. Native JA -> Native (Chinese reference)
+        if (shouldTranslate && jaTexts.length > 0) {
+          tasks.push(
+            translateParagraphs(jaTexts, {
+              settings,
+              sourceLang: 'ja',
+              targetLang: nativeTarget,
+              forceRefresh,
+              timeoutMs: 6500,
+            }).then((res) => ({ kind: 'ja2zh', res }))
+          );
+        }
+
+        const settled = await Promise.allSettled(tasks);
+        const errs = [];
+        for (const out of settled) {
+          if (out.status === 'rejected') {
+            errs.push(out.reason?.message || 'translation failed');
+            continue;
+          }
+          const { kind, res } = out.value;
+          if (res?.engine) engine = res.engine;
+          if (kind === 'en2ja') {
+            for (let k = 0; k < enIndices.length; k += 1) {
+              studyTexts[enIndices[k]] = res.translations[k] || enTexts[k];
+            }
+          } else if (kind === 'en2zh') {
+            for (let k = 0; k < enIndices.length; k += 1) {
+              translations[enIndices[k]] = res.translations[k] || '';
+            }
+          } else if (kind === 'ja2zh') {
+            for (let k = 0; k < jaIndices.length; k += 1) {
+              translations[jaIndices[k]] = res.translations[k] || '';
+            }
+          }
+        }
+        if (errs.length) translationError = errs.join('; ');
+
+        // Annotate Japanese paragraphs with morphological tokens + Furigana (disk-cached)
         try {
-          const trRes = await translateParagraphs(allParas, {
+          const furiRes = await annotateJapaneseParagraphs(studyTexts, {
             settings,
             forceRefresh,
-            timeoutMs: 6500,
+            timeoutMs: 5200,
+            offlineOnly: process.env.THINK_VOCAB_OFFLINE_TESTS === '1',
           });
-          translations = trRes.translations;
-          engine = trRes.engine;
+          jaTokenLists = furiRes.tokenLists;
+        } catch {
+          // annotateJapaneseParagraphs falls back internally, keep safe
+        }
+      } else if (shouldTranslate && allParas.length > 0) {
+        try {
+          const jaIndices = [];
+          const jaTexts = [];
+          const enIndices = [];
+          const enTexts = [];
+          for (let i = 0; i < paraMap.length; i += 1) {
+            if (paraMap[i].isCode) continue;
+            if (paraMap[i].sourceLang === 'ja') {
+              jaIndices.push(i);
+              jaTexts.push(paraMap[i].text);
+            } else {
+              enIndices.push(i);
+              enTexts.push(paraMap[i].text);
+            }
+          }
+          if (enTexts.length > 0) {
+            const trRes = await translateParagraphs(enTexts, {
+              settings,
+              sourceLang: 'en',
+              targetLang: nativeTarget,
+              forceRefresh,
+              timeoutMs: 6500,
+            });
+            for (let k = 0; k < enIndices.length; k += 1) {
+              translations[enIndices[k]] = trRes.translations[k] || '';
+            }
+            engine = trRes.engine;
+          }
+          if (jaTexts.length > 0) {
+            const trJa = await translateParagraphs(jaTexts, {
+              settings,
+              sourceLang: 'ja',
+              targetLang: nativeTarget,
+              forceRefresh,
+              timeoutMs: 6500,
+            });
+            for (let k = 0; k < jaIndices.length; k += 1) {
+              translations[jaIndices[k]] = trJa.translations[k] || '';
+            }
+            if (engine === 'none') engine = trJa.engine;
+          }
         } catch (err) {
           translationError = err.message;
         }
@@ -243,27 +398,66 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
         stepIndex: block.stepIndex,
         createdAt: block.createdAt,
         model: block.model,
+        sourceLang: block.sourceLang || detectTextLang(block.thinking),
         wordCount: block.wordCount,
         toolNames: block.toolNames,
         isMostlyChinese: isMostlyChinese(block.thinking),
-        vocabHits: findVocabHitsInText(block.thinking, vocabIndex, knownLemmas),
+        vocabHits: [],
         paragraphs: [],
+        _studyParts: [],
+        _jaTokenLists: [],
       }));
 
       for (let i = 0; i < paraMap.length; i += 1) {
         const entry = paraMap[i];
+        const study = entry.isCode ? entry.text : studyTexts[i] || entry.text;
+        const jaTokens = studyLang === 'ja' && !entry.isCode ? jaTokenLists[i] || [] : undefined;
         enrichedBlocks[entry.bIdx].paragraphs.push({
           en: entry.text,
+          study,
+          ...(jaTokens ? { jaTokens } : {}),
           zh: translations[i] || '',
+          sourceLang: entry.sourceLang,
           isCode: entry.isCode,
         });
+        if (!entry.isCode) {
+          enrichedBlocks[entry.bIdx]._studyParts.push(study);
+          if (jaTokens) enrichedBlocks[entry.bIdx]._jaTokenLists.push(jaTokens);
+        }
       }
 
+      const hintInputBlocks = [];
+      for (const blk of enrichedBlocks) {
+        const studyJoined = blk._studyParts.join('\n');
+        const flatTokens =
+          studyLang === 'ja' ? blk._jaTokenLists.flat() : null;
+        blk.vocabHits = findVocabHitsInText(studyJoined, vocabIndex, knownLemmas, {
+          lang: studyLang,
+          tokens: flatTokens,
+        });
+        if (studyLang === 'ja') {
+          blk.wordCount = (
+            studyJoined.match(/[\u3040-\u30ff\u4e00-\u9fff]|[A-Za-z][A-Za-z'-]*/g) || []
+          ).length;
+        }
+        hintInputBlocks.push({
+          thinking: studyJoined,
+          studyText: studyJoined,
+          jaTokenLists: blk._jaTokenLists,
+        });
+        delete blk._studyParts;
+        delete blk._jaTokenLists;
+      }
+
+      const coreHints = extractCoreHintsForBlocks(hintInputBlocks, knownLemmas, {
+        lang: studyLang,
+      });
       const sortedBlocks = sortThinkingBlocks(enrichedBlocks, sortOrder);
 
       return jsonResponse(200, {
         conversationId: cid,
         conversationMeta,
+        studyLang,
         sortOrder,
         transcriptFound: Boolean(filePath),
         mtimeMs,
@@ -272,17 +466,23 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
         blocks: sortedBlocks,
         vocabIndex,
         coreHints,
-        vocabStats: computeVocabStats(vocab.items),
-        duePreview: buildDuePreview(vocab.items),
+        vocabStats: computeVocabStats(scopedVocabItems),
+        duePreview: buildDuePreview(scopedVocabItems),
       });
     }
 
     if (pathname === '/api/translate' && upper === 'POST') {
       const text = String(params.text || '').trim();
       if (!text) return jsonResponse(400, { error: 'text is required' });
+      const settings = getSettings();
+      const studyLang = resolveRequestLang(params, settings);
       const res = await translateSelection(text, {
         contextSentence: String(params.contextSentence || ''),
+        rawEn: String(params.rawEn || ''),
+        studyLang,
+        sourceLang: String(params.sourceLang || ''),
         explain: Boolean(params.explain),
+        settings,
       });
       return jsonResponse(200, res);
     }
@@ -291,14 +491,17 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
       const word = String(params.word || '').trim();
       const sentence = String(params.sentence || '').trim();
       if (!word) return jsonResponse(400, { error: 'word is required' });
-      const info = await lookupTerm(word, { sentence });
+      const settings = getSettings();
+      const reqLang = params.lang === 'ja' || params.lang === 'en' ? params.lang : settings.studyLang;
+      const info = await lookupTerm(word, { sentence, lang: reqLang, settings });
       const vocab = getVocabStore();
+      const scoped = filterVocabItemsByLang(vocab.items, info.lang);
       const key = normalizeVocabKey(info.word);
       const qKey = normalizeVocabKey(word);
-      const existing = vocab.items.find((it) => {
+      const existing = scoped.find((it) => {
         const k = normalizeVocabKey(it.word);
         const l = normalizeVocabKey(it.lemma);
-        return k === key || k === qKey || l === info.lemma;
+        return k === key || k === qKey || (info.lemma && l === normalizeVocabKey(info.lemma));
       });
       return jsonResponse(200, {
         ...info,
@@ -311,10 +514,12 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
       const word = String(params.word || params.text || '').trim();
       const accent = ['us', 'uk', 'au'].includes(params.accent) ? params.accent : '';
       const voice = String(params.voice || '').trim();
+      const lang = params.lang === 'ja' || params.lang === 'en' ? params.lang : '';
       if (!word) return jsonResponse(400, { error: 'word is required' });
-      const audio = await fetchPronunciationAudio(word, { accent, voice });
+      const audio = await fetchPronunciationAudio(word, { accent, voice, lang });
       return jsonResponse(200, {
         word,
+        lang: audio.lang,
         accent: audio.accent,
         voiceUsed: audio.voiceUsed,
         dataUrl: audio.dataUrl,
@@ -322,48 +527,69 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
     }
 
     if (pathname === '/api/vocab' && upper === 'GET') {
+      const settings = getSettings();
+      const lang = params.lang === 'all' ? 'all' : resolveRequestLang(params, settings);
       const vocab = getVocabStore();
+      const items = lang === 'all' ? vocab.items : filterVocabItemsByLang(vocab.items, lang);
       return jsonResponse(200, {
-        items: vocab.items,
-        stats: computeVocabStats(vocab.items),
-        dueWords: getDueVocabItems(vocab.items).map((it) => it.word),
-        duePreview: buildDuePreview(vocab.items),
+        lang,
+        items,
+        stats: computeVocabStats(items),
+        dueWords: getDueVocabItems(items).map((it) => it.word),
+        duePreview: buildDuePreview(items),
       });
     }
 
     if (pathname === '/api/vocab' && upper === 'POST') {
-      const { item, created } = upsertVocabItem(params);
+      const settings = getSettings();
+      const input = {
+        ...params,
+        lang:
+          params.lang === 'ja' || params.lang === 'en'
+            ? params.lang
+            : settings.studyLang === 'ja' || /[\u3040-\u30ff]/.test(String(params.word || ''))
+              ? 'ja'
+              : 'en',
+      };
+      const { item, created } = upsertVocabItem(input);
       const vocab = getVocabStore();
+      const scoped = filterVocabItemsByLang(vocab.items, item.lang);
       return jsonResponse(200, {
         item,
         created,
-        stats: computeVocabStats(vocab.items),
-        duePreview: buildDuePreview(vocab.items),
+        stats: computeVocabStats(scoped),
+        duePreview: buildDuePreview(scoped),
       });
     }
 
     if (pathname === '/api/vocab/update' && upper === 'POST') {
       const word = String(params.word || '').trim();
       if (!word) return jsonResponse(400, { error: 'word is required' });
-      const item = updateVocabItem(word, params);
+      const settings = getSettings();
+      const lang = resolveRequestLang(params, settings);
+      const item = updateVocabItem(word, params, lang) || updateVocabItem(word, params);
       if (!item) return jsonResponse(404, { error: 'word not found' });
       const vocab = getVocabStore();
+      const scoped = filterVocabItemsByLang(vocab.items, item.lang || lang);
       return jsonResponse(200, {
         item,
-        stats: computeVocabStats(vocab.items),
-        duePreview: buildDuePreview(vocab.items),
+        stats: computeVocabStats(scoped),
+        duePreview: buildDuePreview(scoped),
       });
     }
 
     if (pathname === '/api/vocab/delete' && upper === 'POST') {
       const word = String(params.word || '').trim();
       if (!word) return jsonResponse(400, { error: 'word is required' });
-      const deleted = deleteVocabItem(word);
+      const settings = getSettings();
+      const lang = resolveRequestLang(params, settings);
+      const deleted = deleteVocabItem(word, lang);
       const vocab = getVocabStore();
+      const scoped = filterVocabItemsByLang(vocab.items, lang);
       return jsonResponse(200, {
         deleted,
-        stats: computeVocabStats(vocab.items),
-        duePreview: buildDuePreview(vocab.items),
+        stats: computeVocabStats(scoped),
+        duePreview: buildDuePreview(scoped),
       });
     }
 
@@ -371,25 +597,32 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
       const word = String(params.word || '').trim();
       const rating = String(params.rating || 'good').trim();
       if (!word) return jsonResponse(400, { error: 'word is required' });
+      const settings = getSettings();
+      const lang = resolveRequestLang(params, settings);
       const vocab = getVocabStore();
-      const existing = vocab.items.find(
-        (it) => normalizeVocabKey(it.word) === normalizeVocabKey(word)
-      );
+      const scoped = filterVocabItemsByLang(vocab.items, lang);
+      const existing =
+        scoped.find((it) => normalizeVocabKey(it.word) === normalizeVocabKey(word)) ||
+        vocab.items.find((it) => normalizeVocabKey(it.word) === normalizeVocabKey(word));
       if (!existing) return jsonResponse(404, { error: 'word not found' });
+      const targetLang = normalizeVocabLang(existing.lang, existing.word);
       const next = calculateSm2(existing.sm2, rating);
-      const updated = updateVocabItem(word, next);
-      const refreshed = getVocabStore();
+      const updated = updateVocabItem(word, next, targetLang);
+      const refreshed = filterVocabItemsByLang(getVocabStore().items, targetLang);
       return jsonResponse(200, {
         item: updated,
-        stats: computeVocabStats(refreshed.items),
-        duePreview: buildDuePreview(refreshed.items),
+        stats: computeVocabStats(refreshed),
+        duePreview: buildDuePreview(refreshed),
       });
     }
 
     if (pathname === '/api/vocab/export' && upper === 'GET') {
       const format = String(params.format || 'anki').toLowerCase();
+      const settings = getSettings();
+      const lang = resolveRequestLang(params, settings);
       const vocab = getVocabStore();
-      const exported = exportVocab(vocab.items, format);
+      const scoped = filterVocabItemsByLang(vocab.items, lang);
+      const exported = exportVocab(scoped, format, { lang });
       return jsonResponse(200, exported);
     }
 
@@ -417,6 +650,7 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
 
     if (pathname === '/api/cache/clear' && upper === 'POST') {
       clearTranslationCache();
+      clearFuriganaCache();
       return jsonResponse(200, { ok: true, cacheStats: getCacheStats() });
     }
 

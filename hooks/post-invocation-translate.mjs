@@ -2,13 +2,19 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDueVocabItems } from '../lib/sm2.mjs';
 import {
+  filterVocabItemsByLang,
   getLastHookTranslatedStep,
   getSettings,
   getVocabStore,
   setLastHookTranslatedStep,
 } from '../lib/store.mjs';
 import { readThinkingBlocks } from '../lib/transcript.mjs';
-import { isMostlyChinese, translateParagraphs } from '../lib/translator.mjs';
+import {
+  detectTextLang,
+  isMostlyChinese,
+  resolveNativeTargetLang,
+  translateParagraphs,
+} from '../lib/translator.mjs';
 import {
   buildVocabLookupIndex,
   extractInlineCoreHints,
@@ -39,12 +45,19 @@ function pushQuotedText(lines, text, firstLinePrefix = '') {
   if (!clean) return;
   const subLines = clean.split(/\r?\n/);
   for (let i = 0; i < subLines.length; i += 1) {
+    const rawLine = subLines[i];
+    if (!rawLine.trim()) {
+      lines.push('>');
+      continue;
+    }
     const prefix = i === 0 ? firstLinePrefix : '';
-    lines.push(`> ${prefix}${subLines[i]}`);
+    const hasNextTextLine = i < subLines.length - 1 && Boolean(subLines[i + 1].trim());
+    lines.push(`> ${prefix}${rawLine}${hasNextTextLine ? '  ' : ''}`);
   }
 }
 
 export function formatInlineMarkdown({
+  studyLang = 'en',
   mode = 'bilingual',
   originalParagraphs = [],
   translatedParagraphs = [],
@@ -56,11 +69,18 @@ export function formatInlineMarkdown({
   showReviewHint = true,
   includePanelLink = false,
 }) {
-  const modeTitleMap = {
-    original: '思考原文',
-    translation: '思考译文',
-    bilingual: '思考双语',
-  };
+  const isJa = studyLang === 'ja';
+  const modeTitleMap = isJa
+    ? {
+        original: '思考日语',
+        translation: '思考译文',
+        bilingual: '思考日中双语',
+      }
+    : {
+        original: '思考原文',
+        translation: '思考译文',
+        bilingual: '思考双语',
+      };
   const title = modeTitleMap[mode] || modeTitleMap.bilingual;
   const lines = [];
   lines.push(`> **🌐 ${title}**（Step #${stepIndex}）`);
@@ -89,29 +109,34 @@ export function formatInlineMarkdown({
       lines.push('>');
       if (en) pushQuotedText(lines, en);
       if (zh && zh !== en) {
+        if (en) lines.push('>');
         pushQuotedText(lines, zh, '↳ ');
       }
     }
   }
 
   // Lightweight offline vocabulary recall & high-frequency word glosses
+  const formatInlineChip = (word, reading, glossRaw) => {
+    const gloss = formatBriefGloss(glossRaw, 14);
+    const showReading = isJa && reading && reading !== word;
+    const detail = [showReading ? reading : '', gloss].filter(Boolean).join(' · ');
+    return detail ? `\`${word}\`（${detail}）` : `\`${word}\``;
+  };
+
   const vocabLineParts = (Array.isArray(vocabHits) ? vocabHits : [])
     .slice(0, 4)
-    .map((hit) => {
-      const gloss = formatBriefGloss(hit.meaning, 14);
-      return gloss ? `\`${hit.word}\`（${gloss}）` : `\`${hit.word}\``;
-    });
+    .map((hit) => formatInlineChip(hit.word, hit.reading, hit.meaning));
   const coreLineParts = (Array.isArray(coreHints) ? coreHints : [])
     .slice(0, 4)
-    .map((hint) => {
-      const gloss = formatBriefGloss(hint.gloss, 14);
-      return gloss ? `\`${hint.word}\`（${gloss}）` : `\`${hint.word}\``;
-    });
+    .map((hint) => formatInlineChip(hint.word, hint.reading, hint.gloss));
 
   if (vocabLineParts.length || coreLineParts.length) {
     lines.push('>');
     if (vocabLineParts.length) {
       lines.push(`> ⭐ **复现生词**：${vocabLineParts.join(' · ')}`);
+    }
+    if (vocabLineParts.length && coreLineParts.length) {
+      lines.push('>');
     }
     if (coreLineParts.length) {
       lines.push(`> 💡 **高频词**：${coreLineParts.join(' · ')}`);
@@ -126,8 +151,9 @@ export function formatInlineMarkdown({
   if (includePanelLink) {
     lines.push('>');
     if (showReviewHint && dueCount > 0) {
+      const dueLabel = isJa ? `今日待复习日语 **${dueCount}** 词` : `今日待复习 **${dueCount}** 词`;
       lines.push(
-        `> ⏰ 今日待复习 **${dueCount}** 词 · [打开「思译伴读」复习 / 查词](sidecar://think-vocab/panel/)`
+        `> ⏰ ${dueLabel} · [打开「思译伴读」复习 / 查词](sidecar://think-vocab/panel/)`
       );
     } else {
       lines.push(
@@ -214,22 +240,78 @@ async function main() {
     return;
   }
 
-  let translatedParas = [];
-  if (mode !== 'original') {
-    // Strict overall 3.2s deadline so we NEVER stall the agent execution loop
-    const timeoutBudgetMs = Number(process.env.THINK_VOCAB_HOOK_TIMEOUT_MS) || 3200;
+  const studyLang = settings.studyLang === 'ja' ? 'ja' : 'en';
+  const sourceLang = target.sourceLang || detectTextLang(target.thinking);
+  const nativeTarget = resolveNativeTargetLang({ ...settings, studyLang });
+
+  const timeoutBudgetMs = Number(process.env.THINK_VOCAB_HOOK_TIMEOUT_MS) || 3200;
+  const runWithDeadline = async (workPromise) => {
     let timerId = null;
-    const translated = await Promise.race([
-      translateParagraphs(selectedParas, {
-        settings,
-        timeoutMs: Math.max(1500, timeoutBudgetMs - 200),
-      }),
+    return Promise.race([
+      workPromise,
       new Promise((_, reject) => {
         timerId = setTimeout(() => reject(new Error('hook timeout')), timeoutBudgetMs);
       }),
     ]).finally(() => {
       if (timerId) clearTimeout(timerId);
     });
+  };
+
+  let studyParas = selectedParas;
+  let translatedParas = [];
+
+  if (studyLang === 'ja') {
+    const needJaTranslate = sourceLang !== 'ja';
+    const needNativeTranslate = mode !== 'original';
+    const perCallTimeout = Math.max(1500, timeoutBudgetMs - 200);
+
+    const [jaOut, nativeOut] = await runWithDeadline(
+      Promise.all([
+        needJaTranslate
+          ? translateParagraphs(selectedParas, {
+              settings,
+              sourceLang: sourceLang === 'en' ? 'en' : 'auto',
+              targetLang: 'ja',
+              timeoutMs: perCallTimeout,
+            })
+          : Promise.resolve({ translations: selectedParas }),
+        needNativeTranslate
+          ? translateParagraphs(selectedParas, {
+              settings,
+              sourceLang: sourceLang === 'ja' ? 'ja' : 'en',
+              targetLang: nativeTarget,
+              timeoutMs: perCallTimeout,
+            })
+          : Promise.resolve({ translations: [] }),
+      ])
+    );
+
+    studyParas = Array.isArray(jaOut?.translations) ? jaOut.translations : [];
+    translatedParas = Array.isArray(nativeOut?.translations) ? nativeOut.translations : [];
+
+    const hasStudy = studyParas.some((s) => s && s.trim());
+    const hasNative = translatedParas.some((s) => s && s.trim());
+    if (mode === 'original' && !hasStudy) {
+      process.stdout.write('{}');
+      return;
+    }
+    if (mode === 'translation' && !hasNative) {
+      process.stdout.write('{}');
+      return;
+    }
+    if (mode === 'bilingual' && !hasStudy && !hasNative) {
+      process.stdout.write('{}');
+      return;
+    }
+  } else if (mode !== 'original') {
+    const translated = await runWithDeadline(
+      translateParagraphs(selectedParas, {
+        settings,
+        sourceLang: sourceLang === 'ja' ? 'ja' : 'en',
+        targetLang: nativeTarget,
+        timeoutMs: Math.max(1500, timeoutBudgetMs - 200),
+      })
+    );
 
     translatedParas = Array.isArray(translated?.translations) ? translated.translations : [];
     const nonEmptyZh = translatedParas.filter((s) => s && s.trim());
@@ -239,23 +321,27 @@ async function main() {
     }
   }
 
-  // Zero-token offline vocabulary recall, high-frequency hints, and first-step due reminder
+  // Zero-token offline vocabulary recall, high-frequency hints, and first-step due reminder (strictly isolated by studyLang)
   const isFirstInConversation = lastDone < 0;
   const needVocabData =
     Boolean(settings.inlineShowVocabHints) ||
     (Boolean(settings.inlineShowReviewHint) && isFirstInConversation);
-  const vocabItems = needVocabData ? getVocabStore().items : [];
+  const vocabItems = needVocabData
+    ? filterVocabItemsByLang(getVocabStore().items, studyLang)
+    : [];
 
   let vocabHits = [];
   let coreHints = [];
   if (settings.inlineShowVocabHints) {
-    const joinedText = selectedParas.join('\n');
-    const { index: vocabIndex, knownLemmas } = buildVocabLookupIndex(vocabItems);
+    const joinedText = studyParas.join('\n');
+    const { index: vocabIndex, knownLemmas } = buildVocabLookupIndex(vocabItems, { lang: studyLang });
     vocabHits = findVocabHitsInText(joinedText, vocabIndex, knownLemmas, {
+      lang: studyLang,
       limit: 4,
       prioritizeUnmastered: true,
     });
     coreHints = extractInlineCoreHints(joinedText, knownLemmas, {
+      lang: studyLang,
       limit: 4,
       vocabIndex,
     });
@@ -271,8 +357,9 @@ async function main() {
   }
 
   const markdown = formatInlineMarkdown({
+    studyLang,
     mode,
-    originalParagraphs: selectedParas,
+    originalParagraphs: studyParas,
     translatedParagraphs: translatedParas,
     stepIndex: target.stepIndex,
     truncated,

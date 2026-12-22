@@ -20,10 +20,30 @@ delete process.env.ANTIGRAVITY_CSRF_TOKEN;
 
 const { getOfflineGloss, isCoreHintWord, normalizeLemma } = await import('../lib/core-vocab.mjs');
 const { fetchPronunciationAudio, fetchPronunciationDataUrl, lookupTerm } = await import('../lib/dictionary.mjs');
+const { getJaOfflineGloss, isJaCoreHintWord } = await import('../lib/ja-core-vocab.mjs');
+const {
+  annotateJapaneseParagraphs,
+  detectTextLang,
+  hiraganaToKatakana,
+  isJapaneseDictationMatch,
+  kanaToRomaji,
+  katakanaToHiragana,
+  romajiToHiragana,
+  segmentJapaneseOffline,
+  splitRubySegments,
+} = await import('../lib/ja-utils.mjs');
 const { PLUGIN_ROOT } = await import('../lib/paths.mjs');
 const { smartFetch } = await import('../lib/proxy-fetch.mjs');
 const { calculateSm2, exportVocab } = await import('../lib/sm2.mjs');
-const { getSettings, normalizeSettings, updateSettings, upsertVocabItem } = await import('../lib/store.mjs');
+const {
+  deleteVocabItem,
+  filterVocabItemsByLang,
+  getSettings,
+  getVocabStore,
+  normalizeSettings,
+  updateSettings,
+  upsertVocabItem,
+} = await import('../lib/store.mjs');
 const { pickActiveConversation, readThinkingBlocks, sortThinkingBlocks } = await import('../lib/transcript.mjs');
 const {
   compareSemver,
@@ -958,10 +978,9 @@ test('vocab-analyzer & store: inlineMode defaults, aliases, brief glosses, and c
     includePanelLink: true,
   });
   assert.ok(formattedBi.includes('🌐 思考双语'));
-  assert.ok(formattedBi.includes('> First sentence.\n> ↳ 第一句。'));
-  assert.ok(formattedBi.includes('> Second sentence.\n> ↳ 第二句。'));
-  assert.ok(formattedBi.includes('⭐ **复现生词**：`evaluate`（评估，评定）'));
-  assert.ok(formattedBi.includes('💡 **高频词**：`fallback`（回退，兜底方案）'));
+  assert.ok(formattedBi.includes('> First sentence.\n>\n> ↳ 第一句。'));
+  assert.ok(formattedBi.includes('> Second sentence.\n>\n> ↳ 第二句。'));
+  assert.ok(formattedBi.includes('⭐ **复现生词**：`evaluate`（评估，评定）\n>\n> 💡 **高频词**：`fallback`（回退，兜底方案）'));
   assert.ok(formattedBi.includes('⏰ 今日待复习 **3** 词'));
 });
 
@@ -1097,8 +1116,8 @@ test('PostInvocation hook E2E (deterministic offline): original, translation, bi
     assert.equal(biRes.status, 0, biRes.stderr);
     const mdBi = JSON.parse(biRes.stdout).injectSteps[0].systemMessage.metadata.user_markdown;
     assert.ok(mdBi.includes('🌐 思考双语'));
-    assert.ok(mdBi.includes('We need to orchestrate the fallback architecture cleanly.\n> ↳ 译文段1：'));
-    assert.ok(mdBi.includes('Ensure resilient caching works offline.\n> ↳ 译文段2：'));
+    assert.ok(mdBi.includes('We need to orchestrate the fallback architecture cleanly.\n>\n> ↳ 译文段1：'));
+    assert.ok(mdBi.includes('Ensure resilient caching works offline.\n>\n> ↳ 译文段2：'));
     assert.ok(mdBi.includes('⭐ **复现生词**：`orchestrate`'));
 
     // 3. Translation-only mode with vocab/review sub-toggles disabled
@@ -1123,4 +1142,298 @@ test('PostInvocation hook E2E (deterministic offline): original, translation, bi
     updateSettings(prevSettings);
     await new Promise((r) => mockLlm.close(r));
   }
+});
+
+// ---------------------------------------------------------------------------
+// Dual-Language (English + Japanese) Unit, Integration & Live E2E Tests
+// ---------------------------------------------------------------------------
+
+test('ja-utils & ja-core-vocab: script detection, kana/romaji, okurigana ruby, and forgiving dictation', () => {
+  assert.equal(detectTextLang('Let us inspect the database configuration.'), 'en');
+  assert.equal(detectTextLang('データベースの接続を確認して修正します。'), 'ja');
+  assert.equal(detectTextLang('这是一段纯中文思考过程'), 'zh');
+  assert.equal(isMostlyChinese('データベースの接続を確認します。'), false);
+
+  assert.equal(katakanaToHiragana('データベース'), 'でーたべーす');
+  assert.equal(hiraganaToKatakana('かくにん'), 'カクニン');
+  assert.equal(kanaToRomaji('かくにん'), 'kakunin');
+  assert.equal(kanaToRomaji('しゅうせい'), 'shuusei');
+  assert.equal(kanaToRomaji('じっそう'), 'jissou');
+  assert.equal(romajiToHiragana('kakunin'), 'かくにん');
+  assert.equal(romajiToHiragana('si'), 'し');
+  assert.equal(romajiToHiragana('shi'), 'し');
+  assert.equal(romajiToHiragana('jissou'), 'じっそう');
+
+  // Okurigana splitting keeps furigana strictly over Kanji stems
+  assert.deepEqual(splitRubySegments('確認', 'かくにん'), [{ text: '確認', rt: 'かくにん' }]);
+  assert.deepEqual(splitRubySegments('調べる', 'しらべる'), [
+    { text: '調', rt: 'しら' },
+    { text: 'べる' },
+  ]);
+  assert.deepEqual(splitRubySegments('お願い', 'おねがい'), [
+    { text: 'お' },
+    { text: '願', rt: 'ねが' },
+    { text: 'い' },
+  ]);
+  assert.deepEqual(splitRubySegments('データベース', 'でーたべーす'), [{ text: 'データベース' }]);
+
+  // Forgiving Japanese dictation matches Kanji, Hiragana, Katakana, Hepburn & Kunrei Romaji
+  const item = { word: '確認', reading: 'かくにん', romaji: 'kakunin' };
+  assert.equal(isJapaneseDictationMatch('確認', item), true);
+  assert.equal(isJapaneseDictationMatch('かくにん', item), true);
+  assert.equal(isJapaneseDictationMatch('カクニン', item), true);
+  assert.equal(isJapaneseDictationMatch('kakunin', item), true);
+  assert.equal(isJapaneseDictationMatch('KAKUNIN', item), true);
+  assert.equal(isJapaneseDictationMatch('しゅうせい', item), false);
+  assert.equal(isJapaneseDictationMatch('wrong', item), false);
+
+  const longVowelItem = { word: '修正', reading: 'しゅうせい', romaji: 'shūsei' };
+  assert.equal(isJapaneseDictationMatch('修正', longVowelItem), true);
+  assert.equal(isJapaneseDictationMatch('しゅうせい', longVowelItem), true);
+  assert.equal(isJapaneseDictationMatch('shuusei', longVowelItem), true);
+  assert.equal(isJapaneseDictationMatch('syuusei', longVowelItem), true);
+  assert.equal(isJapaneseDictationMatch('shusei', longVowelItem), true);
+
+  // Offline Japanese core lexicon & stop-word filtering
+  assert.equal(isJaCoreHintWord('の'), false);
+  assert.equal(isJaCoreHintWord('確認'), true);
+  const gloss = getJaOfflineGloss('検証');
+  assert.ok(gloss && gloss.reading === 'けんしょう' && gloss.meaning.includes('验证'));
+
+  // Offline segmentation protects inline code spans
+  const segs = segmentJapaneseOffline('まず `config.json` を確認します。');
+  assert.ok(segs.some((t) => t.isCode && t.w === '`config.json`'));
+  assert.ok(segs.some((t) => t.w === '確認' && t.r === 'かくにん'));
+});
+
+test('dual-language store isolation, Japanese vocab analyzer, SM-2 export, and inline markdown', () => {
+  const norm = normalizeSettings({ studyLang: 'ja', showFurigana: false, jaVoiceEngine: 'google-ja' });
+  assert.equal(norm.studyLang, 'ja');
+  assert.equal(norm.showFurigana, false);
+  assert.equal(norm.jaVoiceEngine, 'google-ja');
+
+  // Strict EN / JA vocabulary space isolation
+  upsertVocabItem({
+    lang: 'en',
+    word: 'idempotent',
+    meaning: '幂等的',
+    usphone: 'aɪˈdempətənt',
+  });
+  upsertVocabItem({
+    lang: 'ja',
+    word: '確認',
+    reading: 'かくにん',
+    romaji: 'kakunin',
+    pitchAccent: '⓪',
+    pos: '名・他サ',
+    meaning: '确认，核实',
+    examTags: ['N3'],
+    exampleEn: '設定ファイルを確認してエラーを修正します。',
+    exampleZh: '确认配置文件并修复错误。',
+  });
+
+  const allItems = getVocabStore().items;
+  const enItems = filterVocabItemsByLang(allItems, 'en');
+  const jaItems = filterVocabItemsByLang(allItems, 'ja');
+  assert.ok(enItems.some((it) => it.word === 'idempotent'));
+  assert.ok(!enItems.some((it) => it.word === '確認'));
+  assert.ok(jaItems.some((it) => it.word === '確認'));
+  assert.ok(!jaItems.some((it) => it.word === 'idempotent'));
+
+  // Japanese vocab analyzer hits & core hints
+  const { index: jaIndex, knownLemmas: jaLemmas } = buildVocabLookupIndex(allItems, { lang: 'ja' });
+  const jaSample = '設定ファイルの構造を確認して、単体テストを検証します。';
+  const hits = findVocabHitsInText(jaSample, jaIndex, jaLemmas, { lang: 'ja' });
+  assert.ok(hits.some((h) => h.word === '確認'));
+  const hints = extractInlineCoreHints(jaSample, jaLemmas, { lang: 'ja', vocabIndex: jaIndex });
+  assert.ok(hints.some((h) => h.word === '検証' && h.reading === 'けんしょう'));
+  assert.ok(!hints.some((h) => h.word === '確認'));
+
+  // Japanese exports (Anki TSV / CSV / Markdown)
+  const jaOnly = jaItems.filter((it) => it.word === '確認');
+  const anki = exportVocab(jaOnly, 'anki', { lang: 'ja' });
+  assert.equal(anki.filename, 'think-vocab-ja-anki.tsv');
+  assert.ok(anki.content.includes('確認') && anki.content.includes('かくにん') && anki.content.includes('ja N3'));
+
+  const csv = exportVocab(jaOnly, 'csv', { lang: 'ja' });
+  assert.equal(csv.filename, 'think-vocab-ja-words.csv');
+  assert.ok(csv.content.includes('Reading,Romaji,PitchAccent'));
+  assert.ok(csv.content.includes('かくにん,kakunin,⓪'));
+
+  const md = exportVocab(jaOnly, 'md', { lang: 'ja' });
+  assert.equal(md.filename, 'think-vocab-ja-words.md');
+  assert.ok(md.content.includes('## 確認 `かくにん` `kakunin` ⓪ [N3]'));
+
+  // Japanese inline markdown formatting
+  const inlineMd = formatInlineMarkdown({
+    studyLang: 'ja',
+    mode: 'bilingual',
+    originalParagraphs: ['設定ファイルを確認します。'],
+    translatedParagraphs: ['确认配置文件。'],
+    stepIndex: 5,
+    vocabHits: [{ word: '確認', reading: 'かくにん', meaning: '确认，核实' }],
+    coreHints: [{ word: '設定', reading: 'せってい', gloss: '设置，配置' }],
+    dueCount: 2,
+    showReviewHint: true,
+    includePanelLink: true,
+  });
+  assert.ok(inlineMd.includes('🌐 思考日中双语'));
+  assert.ok(inlineMd.includes('> 設定ファイルを確認します。\n>\n> ↳ 确认配置文件。'));
+  assert.ok(
+    inlineMd.includes(
+      '⭐ **复现生词**：`確認`（かくにん · 确认，核实）\n>\n> 💡 **高频词**：`設定`（せってい · 设置，配置）'
+    )
+  );
+  assert.ok(inlineMd.includes('今日待复习日语 **2** 词'));
+
+  // Cleanup test item
+  assert.equal(deleteVocabItem('確認', 'ja'), true);
+  assert.equal(deleteVocabItem('idempotent', 'en'), true);
+});
+
+test('standalone panel API: strict EN/JA space isolation & Japanese thinking pipeline (offline deterministic)', async () => {
+  const prevSettings = getSettings();
+  const convId = '77777777-8888-4999-aaaa-bbbbbbbbbbbb';
+  const logsDir = join(process.env.THINK_VOCAB_BRAIN_DIR, convId, '.system_generated', 'logs');
+  mkdirSync(logsDir, { recursive: true });
+  writeFileSync(
+    join(logsDir, 'transcript_full.jsonl'),
+    [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Check Japanese mode' }),
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        thinking: 'Let us verify `settings.json` before modifying the configuration.',
+      }),
+    ].join('\n') + '\n',
+    'utf8'
+  );
+
+  // Mock LLM that distinguishes EN->JA vs EN->ZH prompts deterministically
+  const mockLlm = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const sys = String(body?.messages?.[0]?.content || '');
+    const user = String(body?.messages?.[1]?.content || '');
+    const out = sys.includes('英译日')
+      ? `設定を変更する前に ${user.includes('⟦0⟧') ? '⟦0⟧' : '`settings.json`'} を確認します。`
+      : `在修改配置之前先确认 ${user.includes('⟦0⟧') ? '⟦0⟧' : '`settings.json`'}。`;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: out } }] }));
+  });
+  await new Promise((r) => mockLlm.listen(0, '127.0.0.1', r));
+  const llmPort = mockLlm.address().port;
+
+  const { server, url } = await startStandaloneServer(0);
+  try {
+    // Configure mock LLM & switch to Japanese mode
+    const setRes = await fetch(`${url}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        studyLang: 'ja',
+        showFurigana: true,
+        provider: 'llm',
+        proxy: { mode: 'direct', url: '' },
+        llm: {
+          protocol: 'openai',
+          baseUrl: `http://127.0.0.1:${llmPort}/v1`,
+          apiKey: 'mock-key',
+          model: 'mock-ja-model',
+        },
+      }),
+    }).then((r) => r.json());
+    assert.equal(setRes.settings.studyLang, 'ja');
+
+    // Add 1 JA vocab and 1 EN vocab via API and verify strict isolation
+    await fetch(`${url}/api/vocab`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        lang: 'ja',
+        word: '設定',
+        reading: 'せってい',
+        romaji: 'settei',
+        pitchAccent: '⓪',
+        meaning: '设置，配置',
+      }),
+    });
+    await fetch(`${url}/api/vocab`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        lang: 'en',
+        word: 'resilience',
+        meaning: '弹性，恢复力',
+      }),
+    });
+
+    const jaList = await fetch(`${url}/api/vocab?lang=ja`).then((r) => r.json());
+    const enList = await fetch(`${url}/api/vocab?lang=en`).then((r) => r.json());
+    assert.ok(jaList.items.some((it) => it.word === '設定'));
+    assert.ok(!jaList.items.some((it) => it.word === 'resilience'));
+    assert.ok(enList.items.some((it) => it.word === 'resilience'));
+    assert.ok(!enList.items.some((it) => it.word === '設定'));
+
+    // Fetch /api/thoughts in JA mode: expects study (JA), jaTokens (with code preserved & furigana), zh (ZH), raw en preserved
+    const thoughts = await fetch(
+      `${url}/api/thoughts?conversationId=${convId}&studyLang=ja`
+    ).then((r) => r.json());
+    assert.equal(thoughts.studyLang, 'ja');
+    assert.equal(thoughts.blocks.length, 1);
+    const p0 = thoughts.blocks[0].paragraphs[0];
+    assert.ok(p0.en.includes('settings.json'), 'Original EN should be preserved for collapsible peek');
+    assert.ok(p0.study.includes('確認') && p0.study.includes('`settings.json`'));
+    assert.ok(p0.zh.includes('确认') && p0.zh.includes('`settings.json`'));
+    assert.ok(Array.isArray(p0.jaTokens) && p0.jaTokens.some((t) => t.isCode && t.w === '`settings.json`'));
+    assert.ok(thoughts.blocks[0].vocabHits.some((h) => h.word === '設定'));
+  } finally {
+    updateSettings(prevSettings);
+    await new Promise((r) => server.close(r));
+    await new Promise((r) => mockLlm.close(r));
+  }
+});
+
+test('live Japanese E2E: Youdao JA dict, verb lemmatization, romaji lookup, furigana cache & JA TTS', { skip: OFFLINE_MODE }, async () => {
+  // 1. Kanji word lookup
+  const jaWord = await lookupTerm('確認', {
+    lang: 'ja',
+    sentence: '設定ファイルを確認します。',
+  });
+  assert.equal(jaWord.lang, 'ja');
+  assert.equal(jaWord.word, '確認');
+  assert.equal(jaWord.reading, 'かくにん');
+  assert.ok(jaWord.romaji.toLowerCase().includes('kakunin'));
+  assert.ok(/[\u4e00-\u9fff]/.test(jaWord.primaryMeaning));
+  assert.ok(/[\u4e00-\u9fff]/.test(jaWord.contextZh));
+
+  // 2. Inflected verb lookup -> dictionary form
+  const verbInfo = await lookupTerm('書いて', { lang: 'ja' });
+  assert.equal(verbInfo.lang, 'ja');
+  assert.equal(verbInfo.word, '書く');
+  assert.equal(verbInfo.reading, 'かく');
+
+  // 3. Romaji lookup in Japanese mode
+  const romInfo = await lookupTerm('kakunin', { lang: 'ja' });
+  assert.equal(romInfo.lang, 'ja');
+  assert.equal(romInfo.word, '確認');
+
+  // 4. Paragraph Furigana annotation + disk cache hit
+  const jaParas = ['まず `settings.json` の設定と構造を確認して修正します。'];
+  const f1 = await annotateJapaneseParagraphs(jaParas, { forceRefresh: true });
+  assert.equal(f1.tokenLists.length, 1);
+  assert.ok(f1.tokenLists[0].some((t) => t.isCode && t.w === '`settings.json`'));
+  assert.ok(f1.tokenLists[0].some((t) => t.w === '確認' && t.r === 'かくにん'));
+  assert.ok(f1.tokenLists[0].some((t) => t.w === '修正' && t.r === 'しゅうせい'));
+
+  const f2 = await annotateJapaneseParagraphs(jaParas);
+  assert.equal(f2.engine, 'cache');
+  assert.equal(f2.cacheHits, 1);
+
+  // 5. Japanese TTS MP3 data URL
+  const jaAudio = await fetchPronunciationAudio('確認します', { lang: 'ja' });
+  assert.equal(jaAudio.lang, 'ja');
+  assert.ok(jaAudio.dataUrl.startsWith('data:audio/mpeg;base64,'));
+  assert.ok(jaAudio.dataUrl.length > 500);
 });

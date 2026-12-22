@@ -21,6 +21,10 @@
             </svg>
           </span>
           <span class="tv-brand-title">思译伴读</span>
+          <div id="study-lang-seg" class="tv-lang-switch" role="group" aria-label="切换学习语种" title="一键切换学习语种（英语与日语生词本及复习独立隔离）">
+            <button type="button" data-study-lang="en" class="is-active" title="英语学习空间（英中双语伴读）">EN</button>
+            <button type="button" data-study-lang="ja" title="日语学习空间（日中双语伴读 + 假名注音）">JA</button>
+          </div>
         </div>
 
         <div class="tv-header-controls">
@@ -101,6 +105,9 @@
           </div>
 
           <div class="tv-subbar-right">
+            <button id="btn-furigana-toggle" class="tv-chip is-active" title="显隐日语汉字上方的假名注音（振り仮名）" hidden>
+              仮名
+            </button>
             <button id="btn-sort-toggle" class="tv-chip is-active" title="当前：时间倒序（最新思考在前），点击切换排序">
               ↓ 最新优先
             </button>
@@ -198,7 +205,18 @@
         <div class="tv-settings-stack">
           <div class="tv-card">
             <h3 class="tv-card-title">思考伴读显示偏好</h3>
-            <p class="tv-card-desc">控制右侧面板跟随的对话范围与思考记录排列顺序。</p>
+            <p class="tv-card-desc">控制当前学习语种、日语假名注音、跟随的对话范围与思考记录排列顺序。</p>
+            <div class="tv-setting-row">
+              <label for="set-study-lang">当前学习语种（独立空间）</label>
+              <select id="set-study-lang" class="tv-select">
+                <option value="en">英语 · English（英中伴读）</option>
+                <option value="ja">日语 · 日本語（日中伴读 + 假名注音）</option>
+              </select>
+            </div>
+            <div class="tv-setting-row">
+              <label for="set-show-furigana">日语正文默认标注假名（振り仮名）</label>
+              <input id="set-show-furigana" type="checkbox" class="tv-switch">
+            </div>
             <div class="tv-setting-row">
               <label for="set-conversation-scope">对话显示范围</label>
               <select id="set-conversation-scope" class="tv-select">
@@ -217,7 +235,7 @@
 
           <div class="tv-card" id="card-inline-hook">
             <h3 class="tv-card-title">主聊天流内联伴读（Hook）</h3>
-            <p class="tv-card-desc">每次 AI 完成英文思考后，自动在主聊天记录下方内联展示思考内容与轻量词汇提示（不占用模型 token，3.2 秒超时自动放行，随时可在面板顶部快捷切换）。</p>
+            <p class="tv-card-desc">每次 AI 完成思考后，自动按当前学习语种（英语 / 日语）在主聊天记录下方内联展示双语内容与轻量词汇提示（不占用模型 token，3.2 秒超时自动放行，随时可在面板顶部快捷切换）。</p>
             <div class="tv-setting-row">
               <label for="set-inline-enabled">开启主聊天流内联展示</label>
               <input id="set-inline-enabled" type="checkbox" class="tv-switch">
@@ -286,9 +304,9 @@
 
           <div class="tv-card">
             <h3 class="tv-card-title">多语音朗读与发音偏好</h3>
-            <p class="tv-card-desc">支持单词真人发音、整段英文思考连播，以及多种在线自然口音和 Windows/Edge 本机多音色。</p>
+            <p class="tv-card-desc">英语与日语发音配置各自独立，支持单词真人发音、整段思考连播，以及在线自然口音和本机多语音包。</p>
             <div class="tv-setting-row">
-              <label for="set-voice-engine">朗读语音引擎</label>
+              <label for="set-voice-engine">英语朗读语音引擎</label>
               <select id="set-voice-engine" class="tv-select">
                 <option value="auto">智能多语音（单词有道 · 长句 Google）</option>
                 <option value="youdao-us">有道真人 · 美式英语 (US)</option>
@@ -300,7 +318,7 @@
               </select>
             </div>
             <div class="tv-setting-row">
-              <label for="set-accent">默认口音偏好</label>
+              <label for="set-accent">英语默认口音偏好</label>
               <select id="set-accent" class="tv-select">
                 <option value="us">美式发音 (US)</option>
                 <option value="uk">英式发音 (UK)</option>
@@ -313,8 +331,25 @@
                 <option value="">自动选择默认英文音色</option>
               </select>
             </div>
+            <div class="tv-setting-divider"></div>
             <div class="tv-setting-row">
-              <label for="set-speech-rate">朗读语速</label>
+              <label for="set-ja-voice-engine">日语朗读语音引擎</label>
+              <select id="set-ja-voice-engine" class="tv-select">
+                <option value="auto">智能多语音（单词有道 · 长句 Google）</option>
+                <option value="youdao-ja">有道日语发音</option>
+                <option value="google-ja">Google 日语自然语音 (ja-JP)</option>
+                <option value="system">本机系统日语语音包（本地音色）</option>
+              </select>
+            </div>
+            <div class="tv-field" id="ja-system-voice-field" hidden>
+              <label for="set-ja-system-voice">选择本机日语音色（由操作系统/浏览器提供）</label>
+              <select id="set-ja-system-voice" class="tv-select" style="max-width:100%">
+                <option value="">自动选择默认日语音色</option>
+              </select>
+            </div>
+            <div class="tv-setting-divider"></div>
+            <div class="tv-setting-row">
+              <label for="set-speech-rate">朗读语速（英/日共用）</label>
               <select id="set-speech-rate" class="tv-select">
                 <option value="0.75">0.75x（慢速跟读）</option>
                 <option value="0.9">0.90x（清晰学习）</option>
@@ -331,8 +366,9 @@
               <label for="set-core-hints">默认开启「AI 高频实用词」淡虚线提示</label>
               <input id="set-core-hints" type="checkbox" class="tv-switch">
             </div>
-            <div class="tv-field-actions" style="margin-top:8px">
-              <button type="button" id="btn-test-voice" class="tv-btn-ghost">🔊 试听当前语音</button>
+            <div class="tv-field-actions" style="margin-top:8px;flex-wrap:wrap">
+              <button type="button" id="btn-test-voice" class="tv-btn-ghost">🔊 试听英语</button>
+              <button type="button" id="btn-test-ja-voice" class="tv-btn-ghost">🔊 试听日语</button>
               <span id="voice-test-status" class="tv-muted"></span>
             </div>
           </div>
