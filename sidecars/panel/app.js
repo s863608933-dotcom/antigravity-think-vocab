@@ -9,8 +9,10 @@
     settings: {
       studyLang: 'en',
       showFurigana: true,
+      showJaWordGloss: false,
       inlineTranslateEnabled: true,
       inlineMode: 'bilingual',
+      inlineJaWordGloss: false,
       inlineShowVocabHints: true,
       inlineShowReviewHint: true,
       inlineMaxChars: 2400,
@@ -43,6 +45,7 @@
     thoughts: {
       mtimeMs: 0,
       sortOrder: 'desc',
+      jaWordGlossEnabled: false,
       blocks: [],
       vocabIndex: {},
       coreHints: {},
@@ -146,14 +149,17 @@
       mode_ja: '仅日语',
       mode_zh: '仅译文',
       btn_hints: '高频词提示',
+      btn_ja_gloss: '词译',
       btn_retranslate: '重译',
       sort_desc: '↓ 最新优先',
       sort_asc: '↑ 最早优先',
       current_conv_fallback: '当前对话',
       inline_mode_bilingual: '主聊 双语',
+      inline_mode_bilingual_gloss: '主聊 双语·词',
       inline_mode_translation: '主聊 译文',
       inline_mode_original: '主聊 原文',
       inline_mode_original_ja: '主聊 日语',
+      inline_mode_original_ja_gloss: '主聊 日语·词',
       inline_off: '主聊 关',
       quick_lookup_btn: '查词',
       speak_block: '🔊 朗读',
@@ -170,14 +176,17 @@
       mode_ja: '僅日語',
       mode_zh: '僅譯文',
       btn_hints: '高頻詞提示',
+      btn_ja_gloss: '詞譯',
       btn_retranslate: '重譯',
       sort_desc: '↓ 最新優先',
       sort_asc: '↑ 最早優先',
       current_conv_fallback: '目前對話',
       inline_mode_bilingual: '主聊 雙語',
+      inline_mode_bilingual_gloss: '主聊 雙語·詞',
       inline_mode_translation: '主聊 譯文',
       inline_mode_original: '主聊 原文',
       inline_mode_original_ja: '主聊 日語',
+      inline_mode_original_ja_gloss: '主聊 日語·詞',
       inline_off: '主聊 關',
       quick_lookup_btn: '查詞',
       speak_block: '🔊 朗讀',
@@ -194,14 +203,17 @@
       mode_ja: 'JA Only',
       mode_zh: 'Trans Only',
       btn_hints: 'Key Hints',
+      btn_ja_gloss: 'Gloss',
       btn_retranslate: 'Re-translate',
       sort_desc: '↓ Newest',
       sort_asc: '↑ Oldest',
       current_conv_fallback: 'Current Chat',
       inline_mode_bilingual: 'Inline Bi',
+      inline_mode_bilingual_gloss: 'Inline Bi+W',
       inline_mode_translation: 'Inline Tr',
       inline_mode_original: 'Inline EN',
       inline_mode_original_ja: 'Inline JA',
+      inline_mode_original_ja_gloss: 'Inline JA+W',
       inline_off: 'Inline OFF',
       quick_lookup_btn: 'Lookup',
       speak_block: '🔊 Listen',
@@ -1081,6 +1093,17 @@
       .join('');
   }
 
+  function condenseClientGloss(raw, maxLen = 8) {
+    let s = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (!s) return '';
+    s = s.replace(/^(?:(?:名|动|他动|自动|形|副|サ变|五段|一段|接续|助词|连体|连词|代|叹|数|他サ|自サ)[・·/\d一二三四五他自サ动名形副]*)\s+/i, '').trim();
+    s = s.replace(/[（(][^）)]*[）)]/g, '').trim();
+    const first = s.split(/[；;。，,/\n]/)[0].trim();
+    const out = first || s;
+    if (!out || hasJapaneseKana(out)) return '';
+    return out.length <= maxLen ? out : out.slice(0, maxLen);
+  }
+
   function renderTokenizedJapanese(text, jaTokens) {
     let tokens = Array.isArray(jaTokens) && jaTokens.length ? jaTokens : null;
     if (!tokens) {
@@ -1120,6 +1143,9 @@
         const vHit = resolveVocabMatch(w, 'ja');
         const hint = !vHit && state.settings.showCoreHints ? resolveCoreHint(w, 'ja') : null;
         const reading = tok.r || vHit?.reading || hint?.reading || '';
+        const gloss =
+          String(tok.g || '').trim() ||
+          condenseClientGloss(vHit?.meaning || hint?.gloss || '');
         let cls = 'w-tok';
         let title = '';
         if (vHit) {
@@ -1130,10 +1156,14 @@
           cls += ' w-core-hint';
           const rPart = hint.reading ? ` (${hint.reading})` : '';
           title = `高频词: ${w}${rPart} ${hint.gloss}（点击查词收藏）`;
+        } else if (gloss) {
+          const rPart = reading ? ` (${reading})` : '';
+          title = `${w}${rPart} · ${gloss}（点击查词收藏）`;
         }
         const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
         const readAttr = reading ? ` data-reading="${escapeHtml(reading)}"` : '';
-        html += `<span class="${cls}" data-word="${escapeHtml(w)}"${readAttr}${titleAttr}>${renderRubyWordHtml(w, reading)}</span>`;
+        const glossAttr = gloss ? ` data-gloss="${escapeHtml(gloss)}"` : '';
+        html += `<span class="${cls}" data-word="${escapeHtml(w)}"${readAttr}${glossAttr}${titleAttr}>${renderRubyWordHtml(w, reading)}</span>`;
       } else {
         html += escapeHtml(w).replace(/\n/g, '<br>');
       }
@@ -1183,6 +1213,11 @@
     translation: '仅内联展示目标语言译文，最简洁省空间，适合搭配宿主自带折叠英文块。',
     bilingual: '逐段上下双语对照展示，无需点开宿主折叠块即可边读原文边核对译文（默认）。',
   };
+  const INLINE_MODE_DESCS_JA = {
+    original: '仅内联展示日语思考与日语词汇提示；开启「日语词后附译文」可在每个日语词后一一对应显示译文。',
+    translation: '仅内联展示目标语言译文，最简洁省空间，适合快速浏览思考结论。',
+    bilingual: '逐段上下展示日语思考与中文译文对照；开启「日语词后附译文」可同时在每个日语词后附对应译文。',
+  };
 
   function resolveInlineMode(mode) {
     return ['original', 'translation', 'bilingual'].includes(mode) ? mode : 'bilingual';
@@ -1192,6 +1227,7 @@
     const on = Boolean(state.settings.inlineTranslateEnabled);
     const mode = resolveInlineMode(state.settings.inlineMode);
     const isJa = isJapaneseMode();
+    const jaGlossOn = isJa && Boolean(state.settings.inlineJaWordGloss);
     const splitWrap = $('#inline-split-wrap');
     if (splitWrap) {
       splitWrap.classList.toggle('is-on', on);
@@ -1200,7 +1236,11 @@
         if (!on) {
           labelEl.textContent = t('inline_off');
         } else if (mode === 'original' && isJa) {
-          labelEl.textContent = t('inline_mode_original_ja');
+          labelEl.textContent = jaGlossOn
+            ? t('inline_mode_original_ja_gloss')
+            : t('inline_mode_original_ja');
+        } else if (mode === 'bilingual' && jaGlossOn) {
+          labelEl.textContent = t('inline_mode_bilingual_gloss');
         } else {
           labelEl.textContent = t(`inline_mode_${mode}`);
         }
@@ -1219,11 +1259,16 @@
     if (origChoiceStrong) origChoiceStrong.textContent = isJa ? '仅日语' : '仅原文';
     if (origChoiceSmall) {
       origChoiceSmall.textContent = isJa
-        ? '仅内联展示日语思考 + 日语词汇提示'
+        ? '仅内联展示日语思考（可叠词后译文）'
         : '零延迟展开英文 + 离线词汇提示';
     }
     const biChoiceStrong = $('#inline-mode-menu [data-inline-choice="bilingual"] strong');
     if (biChoiceStrong) biChoiceStrong.textContent = isJa ? '日语 + 译文' : '原文 + 译文';
+
+    const menuJaGlossRow = $('#menu-inline-ja-gloss-row');
+    if (menuJaGlossRow) menuJaGlossRow.hidden = !isJa;
+    const menuJaGloss = $('#menu-inline-ja-word-gloss');
+    if (menuJaGloss) menuJaGloss.checked = Boolean(state.settings.inlineJaWordGloss);
 
     const menuVocab = $('#menu-inline-vocab-hints');
     if (menuVocab) menuVocab.checked = state.settings.inlineShowVocabHints !== false;
@@ -1253,13 +1298,23 @@
         : '译文默认高斯模糊遮罩，先读英文、点击揭晓';
     }
 
-    // Furigana toggle button (only visible in Japanese mode)
+    // Furigana & 1-to-1 word-gloss toggle buttons (only visible in Japanese mode)
     const furiBtn = $('#btn-furigana-toggle');
     if (furiBtn) {
       furiBtn.hidden = !isJa;
       const furiOn = state.settings.showFurigana !== false;
       furiBtn.classList.toggle('is-active', furiOn);
       furiBtn.title = furiOn ? '当前已显示汉字假名注音，点击隐藏' : '当前已隐藏假名注音，点击显示';
+    }
+
+    const jaGlossBtn = $('#btn-ja-gloss-toggle');
+    if (jaGlossBtn) {
+      jaGlossBtn.hidden = !isJa;
+      const glossOn = Boolean(state.settings.showJaWordGloss);
+      jaGlossBtn.classList.toggle('is-active', glossOn);
+      jaGlossBtn.title = glossOn
+        ? '当前已在每个日语词后显示对应中文译文（一一对应），点击隐藏'
+        : '点击在每个日语词后显示对应中文译文（一一对应）';
     }
 
     // Dynamic lookup & quick-add placeholders
@@ -1320,6 +1375,7 @@
       stream.classList.add(`tv-mode-${state.settings.readingMode}`);
       stream.classList.toggle('tv-lang-ja', isJa);
       stream.classList.toggle('tv-hide-furigana', isJa && state.settings.showFurigana === false);
+      stream.classList.toggle('tv-show-ja-gloss', isJa && Boolean(state.settings.showJaWordGloss));
     }
   }
 
@@ -2085,15 +2141,20 @@
   // -------------------------------------------------------------------------
   function applySettingsInlineUiState(enabled, mode) {
     const resolved = resolveInlineMode(mode);
+    const isJa = ($('#set-study-lang')?.value || state.settings.studyLang) === 'ja';
     const seg = $('#set-inline-mode-seg');
     if (seg) {
       seg.dataset.selectedMode = resolved;
       seg.querySelectorAll('button[data-inline-mode]').forEach((btn) => {
-        btn.classList.toggle('is-active', btn.dataset.inlineMode === resolved);
+        const m = btn.dataset.inlineMode;
+        btn.classList.toggle('is-active', m === resolved);
+        if (m === 'original') btn.textContent = isJa ? '日语' : '原文';
+        else if (m === 'bilingual') btn.textContent = isJa ? '日语+译文' : '原文+译文';
       });
     }
     const descEl = $('#info-inline-mode-desc');
-    if (descEl) descEl.textContent = INLINE_MODE_DESCS[resolved] || INLINE_MODE_DESCS.bilingual;
+    const descMap = isJa ? INLINE_MODE_DESCS_JA : INLINE_MODE_DESCS;
+    if (descEl) descEl.textContent = descMap[resolved] || descMap.bilingual;
     const subBox = $('#set-inline-suboptions');
     if (subBox) subBox.classList.toggle('is-disabled', !enabled);
   }
@@ -2104,11 +2165,15 @@
     if (studyLangEl) studyLangEl.value = s.studyLang === 'ja' ? 'ja' : 'en';
     const furiEl = $('#set-show-furigana');
     if (furiEl) furiEl.checked = s.showFurigana !== false;
+    const jaGlossEl = $('#set-show-ja-word-gloss');
+    if (jaGlossEl) jaGlossEl.checked = Boolean(s.showJaWordGloss);
     $('#set-conversation-scope').value = s.conversationScope === 'all' ? 'all' : 'current';
     $('#set-thought-sort').value = s.thoughtSortOrder === 'asc' ? 'asc' : 'desc';
     const autoCheckEl = $('#set-auto-check-updates');
     if (autoCheckEl) autoCheckEl.checked = s.autoCheckUpdates !== false;
     $('#set-inline-enabled').checked = Boolean(s.inlineTranslateEnabled);
+    const inlineJaGlossEl = $('#set-inline-ja-word-gloss');
+    if (inlineJaGlossEl) inlineJaGlossEl.checked = Boolean(s.inlineJaWordGloss);
     const vocabHintEl = $('#set-inline-vocab-hints');
     if (vocabHintEl) vocabHintEl.checked = s.inlineShowVocabHints !== false;
     const reviewHintEl = $('#set-inline-review-hint');
@@ -2783,6 +2848,7 @@
           conversationId: followActive ? '' : state.conversationId,
           followActive: followActive ? '1' : '0',
           studyLang,
+          wordGloss: studyLang === 'ja' && state.settings.showJaWordGloss ? '1' : '0',
           sort: state.settings.thoughtSortOrder === 'asc' ? 'asc' : 'desc',
           translate: state.settings.readingMode === 'en' ? '0' : '1',
           force: force ? '1' : '0',
@@ -2806,10 +2872,12 @@
       const prevOrder = state.thoughts.sortOrder || '';
       const nextOrder = data.sortOrder || state.settings.thoughtSortOrder || 'desc';
       const langChanged = (state.thoughts.studyLang || '') !== studyLang;
+      const glossChanged = Boolean(data.jaWordGlossEnabled) !== Boolean(state.thoughts.jaWordGlossEnabled);
       const changed =
         force ||
         conversationSwitched ||
         langChanged ||
+        glossChanged ||
         prevOrder !== nextOrder ||
         data.mtimeMs !== state.thoughts.mtimeMs ||
         data.blocks.length !== state.thoughts.blocks.length ||
@@ -2817,6 +2885,7 @@
 
       state.thoughts = {
         studyLang,
+        jaWordGlossEnabled: Boolean(data.jaWordGlossEnabled),
         mtimeMs: data.mtimeMs || 0,
         sortOrder: nextOrder,
         blocks: data.blocks || [],
@@ -3017,15 +3086,18 @@
       }
     }
 
-    const INLINE_MODE_LABELS = {
-      original: '仅原文',
-      translation: '仅译文',
-      bilingual: '原文+译文',
+    const formatInlineModeLabel = (modeKey) => {
+      const isJa = isJapaneseMode();
+      const glossSuffix =
+        isJa && state.settings.inlineJaWordGloss && modeKey !== 'translation' ? ' · 逐词' : '';
+      if (modeKey === 'original') return `${isJa ? '仅日语' : '仅原文'}${glossSuffix}`;
+      if (modeKey === 'translation') return '仅译文';
+      return `${isJa ? '日语+译文' : '原文+译文'}${glossSuffix}`;
     };
 
     $('#btn-inline-toggle')?.addEventListener('click', async () => {
       const next = !state.settings.inlineTranslateEnabled;
-      const modeLabel = INLINE_MODE_LABELS[resolveInlineMode(state.settings.inlineMode)];
+      const modeLabel = formatInlineModeLabel(resolveInlineMode(state.settings.inlineMode));
       await applyInlineQuickPatch(
         { inlineTranslateEnabled: next },
         next ? `已开启主聊内联（${modeLabel}）` : '已关闭主聊天流内联展示'
@@ -3056,9 +3128,20 @@
       } else {
         await applyInlineQuickPatch(
           { inlineTranslateEnabled: true, inlineMode: choice },
-          `主聊内联已切换为「${INLINE_MODE_LABELS[choice] || choice}」`
+          `主聊内联已切换为「${formatInlineModeLabel(choice)}」`
         );
       }
+    });
+
+    $('#menu-inline-ja-word-gloss')?.addEventListener('change', async (e) => {
+      const next = Boolean(e.target.checked);
+      const inTransOnly = resolveInlineMode(state.settings.inlineMode) === 'translation';
+      const msg = next
+        ? inTransOnly
+          ? '主聊内联已开启日语词后附译文（切至「日语+译文」或「仅日语」即可生效）'
+          : '主聊内联已开启日语词后附译文（逐词一一对应）'
+        : '主聊内联已关闭日语词后附译文';
+      await applyInlineQuickPatch({ inlineJaWordGloss: next }, msg);
     });
 
     $('#menu-inline-vocab-hints')?.addEventListener('change', async (e) => {
@@ -3166,6 +3249,37 @@
         showToast(next ? '已显示日语汉字假名注音' : '已隐藏假名注音（盲读挑战）');
       } catch (err) {
         showToast(`保存注音设置失败：${err.message}`);
+      }
+    });
+
+    // 1-to-1 Japanese word-by-word gloss toggle (Japanese mode)
+    $('#btn-ja-gloss-toggle')?.addEventListener('click', async () => {
+      const next = !state.settings.showJaWordGloss;
+      state.settings.showJaWordGloss = next;
+      renderHeaderState();
+      renderSettingsForm();
+      try {
+        const res = await apiFetch('/api/settings', {
+          method: 'POST',
+          body: { showJaWordGloss: next },
+        });
+        state.settings = res.settings;
+        renderHeaderState();
+        renderSettingsForm();
+        if (next && !state.thoughts.jaWordGlossEnabled && state.thoughts.blocks.length > 0) {
+          await loadThoughts({ silent: false });
+        }
+        if (next) {
+          showToast(
+            state.settings.readingMode === 'zh'
+              ? '已开启日语词后附译文（切至含日语阅读模式即可查看）'
+              : '已开启日语词后附译文（逐词一一对应）'
+          );
+        } else {
+          showToast('已隐藏日语词后译文');
+        }
+      } catch (err) {
+        showToast(`保存词译设置失败：${err.message}`);
       }
     });
 
@@ -3513,6 +3627,15 @@
     });
 
     // Settings tab
+    $('#set-study-lang')?.addEventListener('change', () => {
+      const enabledEl = $('#set-inline-enabled');
+      const seg = $('#set-inline-mode-seg');
+      applySettingsInlineUiState(
+        Boolean(enabledEl?.checked),
+        seg?.dataset.selectedMode || state.settings.inlineMode
+      );
+    });
+
     $('#set-inline-enabled')?.addEventListener('change', (e) => {
       const seg = $('#set-inline-mode-seg');
       applySettingsInlineUiState(Boolean(e.target.checked), seg?.dataset.selectedMode || state.settings.inlineMode);
@@ -3606,14 +3729,17 @@
         const prevSortOrder = state.settings.thoughtSortOrder;
         const prevTargetLang = state.settings.targetLang;
         const prevStudyLang = state.settings.studyLang;
+        const prevShowJaWordGloss = Boolean(state.settings.showJaWordGloss);
         const patch = {
           studyLang: $('#set-study-lang') ? $('#set-study-lang').value : state.settings.studyLang || 'en',
           showFurigana: $('#set-show-furigana') ? $('#set-show-furigana').checked : true,
+          showJaWordGloss: $('#set-show-ja-word-gloss') ? $('#set-show-ja-word-gloss').checked : false,
           conversationScope: $('#set-conversation-scope').value,
           thoughtSortOrder: $('#set-thought-sort').value,
           autoCheckUpdates: $('#set-auto-check-updates') ? $('#set-auto-check-updates').checked : true,
           inlineTranslateEnabled: $('#set-inline-enabled').checked,
           inlineMode: $('#set-inline-mode-seg')?.dataset.selectedMode || state.settings.inlineMode || 'bilingual',
+          inlineJaWordGloss: $('#set-inline-ja-word-gloss') ? $('#set-inline-ja-word-gloss').checked : false,
           inlineShowVocabHints: $('#set-inline-vocab-hints') ? $('#set-inline-vocab-hints').checked : true,
           inlineShowReviewHint: $('#set-inline-review-hint') ? $('#set-inline-review-hint').checked : true,
           inlineMaxChars: Number($('#set-inline-maxchars').value) || 2400,
@@ -3654,7 +3780,13 @@
         } else if (prevScope !== state.settings.conversationScope) {
           await loadBootstrap({ resetSelection: state.settings.conversationScope === 'current' });
           await loadThoughts({ force: false, silent: false });
-        } else if (prevTargetLang !== state.settings.targetLang) {
+        } else if (
+          prevTargetLang !== state.settings.targetLang ||
+          (state.settings.studyLang === 'ja' &&
+            !prevShowJaWordGloss &&
+            Boolean(state.settings.showJaWordGloss) &&
+            !state.thoughts.jaWordGlossEnabled)
+        ) {
           await loadThoughts({ force: false, silent: false });
         } else if (prevSortOrder !== state.settings.thoughtSortOrder) {
           renderReader();

@@ -431,6 +431,10 @@ html, body {
   transition: background-color 120ms ease;
 }
 
+.tv-inline-menu-toggle[hidden] {
+  display: none;
+}
+
 .tv-inline-menu-toggle:hover {
   background: var(--tv-surface-hover);
 }
@@ -2049,6 +2053,24 @@ html, body {
 
 .tv-hide-furigana .tv-para-ja rt {
   display: none;
+}
+
+/* 1-to-1 Japanese word-by-word inline gloss (CSS ::after keeps text selection & copy pure Japanese) */
+.tv-show-ja-gloss .tv-para-ja .w-tok[data-gloss]::after {
+  content: "(" attr(data-gloss) ")";
+  font-family: var(--tv-font-sans);
+  font-size: 0.76em;
+  font-weight: 400;
+  color: var(--tv-fg-muted);
+  margin-left: 1px;
+  margin-right: 2px;
+  vertical-align: baseline;
+  letter-spacing: 0;
+  transition: color 120ms ease;
+}
+
+.tv-show-ja-gloss .tv-para-ja .w-tok[data-gloss]:hover::after {
+  color: var(--tv-primary);
 }
 
 .tv-raw-en-box {

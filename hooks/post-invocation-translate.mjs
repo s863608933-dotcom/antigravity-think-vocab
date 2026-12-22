@@ -1,5 +1,11 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  annotateJapaneseParagraphs,
+  enrichJapaneseTokensWithGloss,
+  formatJapaneseTokensWithInlineGloss,
+  segmentJapaneseOffline,
+} from '../lib/ja-utils.mjs';
 import { getDueVocabItems } from '../lib/sm2.mjs';
 import {
   filterVocabItemsByLang,
@@ -59,6 +65,8 @@ function pushQuotedText(lines, text, firstLinePrefix = '') {
 export function formatInlineMarkdown({
   studyLang = 'en',
   mode = 'bilingual',
+  wordGlossEnabled = false,
+  jaTokenLists = null,
   originalParagraphs = [],
   translatedParagraphs = [],
   stepIndex = 0,
@@ -70,11 +78,12 @@ export function formatInlineMarkdown({
   includePanelLink = false,
 }) {
   const isJa = studyLang === 'ja';
+  const useWordGloss = isJa && Boolean(wordGlossEnabled);
   const modeTitleMap = isJa
     ? {
-        original: '思考日语',
+        original: useWordGloss ? '思考日语逐词' : '思考日语',
         translation: '思考译文',
-        bilingual: '思考日中双语',
+        bilingual: useWordGloss ? '思考日中双语 · 逐词' : '思考日中双语',
       }
     : {
         original: '思考原文',
@@ -85,9 +94,20 @@ export function formatInlineMarkdown({
   const lines = [];
   lines.push(`> **🌐 ${title}**（Step #${stepIndex}）`);
 
+  const resolveStudyPara = (idx) => {
+    const raw = String(originalParagraphs[idx] || '').trim();
+    if (!useWordGloss) return raw;
+    const toks = Array.isArray(jaTokenLists?.[idx]) ? jaTokenLists[idx] : null;
+    if (toks && toks.length > 0) {
+      const formatted = formatJapaneseTokensWithInlineGloss(toks).trim();
+      if (formatted) return formatted;
+    }
+    return raw;
+  };
+
   if (mode === 'original') {
-    for (const para of originalParagraphs) {
-      const clean = String(para || '').trim();
+    for (let i = 0; i < originalParagraphs.length; i += 1) {
+      const clean = resolveStudyPara(i);
       if (!clean) continue;
       lines.push('>');
       pushQuotedText(lines, clean);
@@ -103,7 +123,7 @@ export function formatInlineMarkdown({
     // Interleaved paragraph-by-paragraph bilingual layout
     const count = Math.max(originalParagraphs.length, translatedParagraphs.length);
     for (let i = 0; i < count; i += 1) {
-      const en = String(originalParagraphs[i] || '').trim();
+      const en = resolveStudyPara(i);
       const zh = String(translatedParagraphs[i] || '').trim();
       if (!en && !zh) continue;
       lines.push('>');
@@ -245,12 +265,13 @@ async function main() {
   const nativeTarget = resolveNativeTargetLang({ ...settings, studyLang });
 
   const timeoutBudgetMs = Number(process.env.THINK_VOCAB_HOOK_TIMEOUT_MS) || 3200;
-  const runWithDeadline = async (workPromise) => {
+  const hookStartMs = Date.now();
+  const runWithDeadline = async (workPromise, budgetMs = timeoutBudgetMs) => {
     let timerId = null;
     return Promise.race([
       workPromise,
       new Promise((_, reject) => {
-        timerId = setTimeout(() => reject(new Error('hook timeout')), timeoutBudgetMs);
+        timerId = setTimeout(() => reject(new Error('hook timeout')), Math.max(150, budgetMs));
       }),
     ]).finally(() => {
       if (timerId) clearTimeout(timerId);
@@ -323,25 +344,73 @@ async function main() {
 
   // Zero-token offline vocabulary recall, high-frequency hints, and first-step due reminder (strictly isolated by studyLang)
   const isFirstInConversation = lastDone < 0;
+  const wantJaWordGloss =
+    studyLang === 'ja' && Boolean(settings.inlineJaWordGloss) && mode !== 'translation';
   const needVocabData =
     Boolean(settings.inlineShowVocabHints) ||
+    wantJaWordGloss ||
     (Boolean(settings.inlineShowReviewHint) && isFirstInConversation);
   const vocabItems = needVocabData
     ? filterVocabItemsByLang(getVocabStore().items, studyLang)
     : [];
+  const { index: vocabIndex, knownLemmas } =
+    settings.inlineShowVocabHints || wantJaWordGloss
+      ? buildVocabLookupIndex(vocabItems, { lang: studyLang })
+      : { index: {}, knownLemmas: new Set() };
+
+  // Optional 1-to-1 Japanese word-by-word glossing (bounded within remaining hook budget, fail-open to offline lexicon)
+  let jaTokenLists = null;
+  if (wantJaWordGloss && studyParas.some((s) => s && s.trim())) {
+    const offlineOnly = process.env.THINK_VOCAB_OFFLINE_TESTS === '1';
+    const remainingMs = Math.max(0, timeoutBudgetMs - (Date.now() - hookStartMs) - 120);
+    if (!offlineOnly && remainingMs >= 450) {
+      try {
+        const ann = await runWithDeadline(
+          annotateJapaneseParagraphs(studyParas, {
+            settings,
+            includeGloss: true,
+            vocabIndex,
+            targetLang: nativeTarget,
+            timeoutMs: Math.min(900, Math.floor(remainingMs * 0.45)),
+            glossTimeoutMs: Math.min(1200, Math.floor(remainingMs * 0.55)),
+          }),
+          remainingMs
+        );
+        jaTokenLists = ann?.tokenLists || null;
+      } catch {
+        jaTokenLists = null;
+      }
+    }
+    if (!jaTokenLists) {
+      try {
+        const offlineTokens = studyParas.map((p) => segmentJapaneseOffline(p));
+        const enriched = await enrichJapaneseTokensWithGloss(offlineTokens, {
+          vocabIndex,
+          targetLang: nativeTarget,
+          settings,
+          offlineOnly: true,
+        });
+        jaTokenLists = enriched.tokenLists;
+      } catch {
+        jaTokenLists = null;
+      }
+    }
+  }
 
   let vocabHits = [];
   let coreHints = [];
   if (settings.inlineShowVocabHints) {
     const joinedText = studyParas.join('\n');
-    const { index: vocabIndex, knownLemmas } = buildVocabLookupIndex(vocabItems, { lang: studyLang });
+    const flatTokens = Array.isArray(jaTokenLists) ? jaTokenLists.flat() : null;
     vocabHits = findVocabHitsInText(joinedText, vocabIndex, knownLemmas, {
       lang: studyLang,
+      tokens: flatTokens,
       limit: 4,
       prioritizeUnmastered: true,
     });
     coreHints = extractInlineCoreHints(joinedText, knownLemmas, {
       lang: studyLang,
+      tokens: flatTokens,
       limit: 4,
       vocabIndex,
     });
@@ -359,6 +428,8 @@ async function main() {
   const markdown = formatInlineMarkdown({
     studyLang,
     mode,
+    wordGlossEnabled: wantJaWordGloss,
+    jaTokenLists,
     originalParagraphs: studyParas,
     translatedParagraphs: translatedParas,
     stepIndex: target.stepIndex,

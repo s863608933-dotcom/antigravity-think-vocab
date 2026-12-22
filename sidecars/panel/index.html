@@ -108,6 +108,9 @@
             <button id="btn-furigana-toggle" class="tv-chip is-active" title="显隐日语汉字上方的假名注音（振り仮名）" hidden>
               仮名
             </button>
+            <button id="btn-ja-gloss-toggle" data-i18n="btn_ja_gloss" class="tv-chip" title="在每个日语词后附加对应中文译文（一一对应）" hidden>
+              词译
+            </button>
             <button id="btn-sort-toggle" class="tv-chip is-active" title="当前：时间倒序（最新思考在前），点击切换排序">
               ↓ 最新优先
             </button>
@@ -218,6 +221,10 @@
               <input id="set-show-furigana" type="checkbox" class="tv-switch">
             </div>
             <div class="tv-setting-row">
+              <label for="set-show-ja-word-gloss">日语正文词后附译文（逐词一一对应）</label>
+              <input id="set-show-ja-word-gloss" type="checkbox" class="tv-switch">
+            </div>
+            <div class="tv-setting-row">
               <label for="set-conversation-scope">对话显示范围</label>
               <select id="set-conversation-scope" class="tv-select">
                 <option value="current">仅跟随当前窗口对话（默认）</option>
@@ -251,6 +258,10 @@
               </div>
               <div class="tv-info-line tv-inline-mode-desc-row">
                 <span id="info-inline-mode-desc">逐段上下双语对照展示，无需点开宿主折叠块即可边读原文边核对译文（默认）。</span>
+              </div>
+              <div class="tv-setting-row">
+                <label for="set-inline-ja-word-gloss">日语词后附译文（逐词一一对应）</label>
+                <input id="set-inline-ja-word-gloss" type="checkbox" class="tv-switch">
               </div>
               <div class="tv-setting-row">
                 <label for="set-inline-vocab-hints">附带复现生词与 AI 高频词速览</label>
@@ -515,6 +526,10 @@
         </span>
       </button>
       <div class="tv-ctx-divider"></div>
+      <label id="menu-inline-ja-gloss-row" class="tv-inline-menu-toggle" hidden>
+        <input id="menu-inline-ja-word-gloss" type="checkbox" class="tv-switch">
+        <span>日语词后附译文（逐词一一对应）</span>
+      </label>
       <label class="tv-inline-menu-toggle">
         <input id="menu-inline-vocab-hints" type="checkbox" class="tv-switch">
         <span>附带复现生词与高频词速览</span>

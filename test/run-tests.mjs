@@ -20,16 +20,25 @@ delete process.env.ANTIGRAVITY_CSRF_TOKEN;
 
 const { getOfflineGloss, isCoreHintWord, normalizeLemma } = await import('../lib/core-vocab.mjs');
 const { fetchPronunciationAudio, fetchPronunciationDataUrl, lookupTerm } = await import('../lib/dictionary.mjs');
-const { getJaOfflineGloss, isJaCoreHintWord } = await import('../lib/ja-core-vocab.mjs');
+const {
+  getJaOfflineGloss,
+  getJaShortOfflineGloss,
+  isJaCoreHintWord,
+} = await import('../lib/ja-core-vocab.mjs');
 const {
   annotateJapaneseParagraphs,
   detectTextLang,
+  enrichJapaneseTokensWithGloss,
+  formatConciseWordGloss,
+  formatJapaneseTokensWithInlineGloss,
   hiraganaToKatakana,
   isJapaneseDictationMatch,
   kanaToRomaji,
   katakanaToHiragana,
+  mergeJapaneseTokensForGloss,
   romajiToHiragana,
   segmentJapaneseOffline,
+  shouldGlossJaToken,
   splitRubySegments,
 } = await import('../lib/ja-utils.mjs');
 const { PLUGIN_ROOT } = await import('../lib/paths.mjs');
@@ -1436,4 +1445,315 @@ test('live Japanese E2E: Youdao JA dict, verb lemmatization, romaji lookup, furi
   assert.equal(jaAudio.lang, 'ja');
   assert.ok(jaAudio.dataUrl.startsWith('data:audio/mpeg;base64,'));
   assert.ok(jaAudio.dataUrl.length > 500);
+});
+
+// ---------------------------------------------------------------------------
+// Selectable 1-to-1 Japanese Word-by-Word Gloss Tests (Unit, Hook, API & Live)
+// ---------------------------------------------------------------------------
+
+test('ja word-gloss engine: settings, Katakana/compound merging, POS safety, stem recovery & markdown', async () => {
+  const defaults = normalizeSettings({});
+  assert.equal(defaults.showJaWordGloss, false);
+  assert.equal(defaults.inlineJaWordGloss, false);
+
+  const enabled = normalizeSettings({ showJaWordGloss: true, inlineJaWordGloss: true });
+  assert.equal(enabled.showJaWordGloss, true);
+  assert.equal(enabled.inlineJaWordGloss, true);
+
+  // Offline segmentation merges fragmented Katakana loanwords while preserving inline code
+  const segs = segmentJapaneseOffline('リポジトリのインターフェイスと `updater.mjs` を確認します。');
+  assert.ok(segs.some((t) => t.w === 'リポジトリ' && t.wordLike));
+  assert.ok(segs.some((t) => t.w === 'インターフェイス' && t.wordLike));
+  assert.ok(segs.some((t) => t.w === '`updater.mjs`' && t.isCode));
+
+  // Compound merging preserves Furigana and combines productive suffixes & te-idioms
+  const merged = mergeJapaneseTokensForGloss([
+    { w: '出版', r: 'しゅっぱん', wordLike: true },
+    { w: '用', r: 'よう', wordLike: true },
+    { w: 'に', wordLike: true },
+    { w: '介し', r: 'かいし', wordLike: true },
+    { w: 'て', wordLike: true },
+    { w: '一時', r: 'いちじ', wordLike: true },
+    { w: '停止', r: 'ていし', wordLike: true },
+  ]);
+  assert.deepEqual(
+    merged.map((t) => t.w),
+    ['出版用', 'に', '介して', '一時停止']
+  );
+  assert.equal(merged[0].r, 'しゅっぱんよう');
+  assert.equal(merged[3].r, 'いちじていし');
+
+  // POS prefix stripping must NEVER eat valid Chinese words starting with 接/名/动/形
+  assert.equal(getJaShortOfflineGloss('受信'), '接收');
+  assert.equal(getJaShortOfflineGloss('動作'), '运行');
+  assert.equal(getJaShortOfflineGloss('形式'), '格式');
+  assert.equal(formatConciseWordGloss('名・他サ 确认，核实'), '确认');
+  assert.equal(formatConciseWordGloss('接收'), '接收');
+  assert.equal(formatConciseWordGloss('ターゲット'), ''); // reject untranslated Kana echo
+
+  // Inflected verb & adjective stem recovery
+  assert.equal(getJaShortOfflineGloss('調べ'), '调查');
+  assert.equal(getJaShortOfflineGloss('書き'), '写');
+  assert.equal(getJaShortOfflineGloss('大きく'), '大的');
+
+  // Particle/auxiliary filtering vs meaningful words
+  assert.equal(shouldGlossJaToken({ w: 'の', wordLike: true }), false);
+  assert.equal(shouldGlossJaToken({ w: 'ます', wordLike: true }), false);
+  assert.equal(shouldGlossJaToken({ w: '`code`', isCode: true }), false);
+  assert.equal(shouldGlossJaToken({ w: '受信', wordLike: true }), true);
+  assert.equal(shouldGlossJaToken({ w: 'トリガー', wordLike: true }), true);
+  assert.equal(shouldGlossJaToken({ w: 'しかし', wordLike: true }), true);
+
+  // Offline 1-to-1 gloss enrichment: user vocab book overrides built-in lexicon
+  const sample = '出版用に受信したトリガー フレーズを確認し、`updater.mjs` を一時停止します。';
+  const rawTokens = [segmentJapaneseOffline(sample)];
+  const customVocabIndex = {
+    受信: { word: '受信', meaning: '收到信号' },
+  };
+  const enriched = await enrichJapaneseTokensWithGloss(rawTokens, {
+    vocabIndex: customVocabIndex,
+    offlineOnly: true,
+  });
+  const formatted = formatJapaneseTokensWithInlineGloss(enriched.tokenLists[0]);
+  assert.ok(formatted.includes('出版用(供出版)'), `Expected 出版用 gloss in: ${formatted}`);
+  assert.ok(formatted.includes('受信(收到信号)'), `Expected custom vocab override in: ${formatted}`);
+  assert.ok(formatted.includes('トリガー(触发器)'), `Expected Katakana gloss in: ${formatted}`);
+  assert.ok(formatted.includes('確認(确认)'), `Expected Kanji gloss in: ${formatted}`);
+  assert.ok(formatted.includes('一時停止(暂停)'), `Expected merged compound gloss in: ${formatted}`);
+  assert.ok(formatted.includes('`updater.mjs`') && !formatted.includes('`updater.mjs`('));
+
+  // Inline markdown formatting with wordGlossEnabled=true vs false
+  const mdBiGloss = formatInlineMarkdown({
+    studyLang: 'ja',
+    mode: 'bilingual',
+    wordGlossEnabled: true,
+    jaTokenLists: enriched.tokenLists,
+    originalParagraphs: [sample],
+    translatedParagraphs: ['确认已收到的触发短语，并暂停 updater.mjs。'],
+    stepIndex: 78,
+  });
+  assert.ok(mdBiGloss.includes('🌐 思考日中双语 · 逐词'));
+  assert.ok(mdBiGloss.includes('出版用(供出版)'));
+  assert.ok(mdBiGloss.includes('↳ 确认已收到的触发短语'));
+
+  const mdOrigGloss = formatInlineMarkdown({
+    studyLang: 'ja',
+    mode: 'original',
+    wordGlossEnabled: true,
+    jaTokenLists: enriched.tokenLists,
+    originalParagraphs: [sample],
+    translatedParagraphs: [],
+    stepIndex: 79,
+  });
+  assert.ok(mdOrigGloss.includes('🌐 思考日语逐词'));
+  assert.ok(mdOrigGloss.includes('トリガー(触发器)'));
+  assert.ok(!mdOrigGloss.includes('↳'));
+
+  const mdOff = formatInlineMarkdown({
+    studyLang: 'ja',
+    mode: 'bilingual',
+    wordGlossEnabled: false,
+    jaTokenLists: enriched.tokenLists,
+    originalParagraphs: [sample],
+    translatedParagraphs: ['确认已收到的触发短语。'],
+    stepIndex: 80,
+  });
+  assert.ok(mdOff.includes('🌐 思考日中双语'));
+  assert.ok(!mdOff.includes('トリガー(触发器)'));
+});
+
+test('ja word-gloss E2E (deterministic offline): PostInvocation hook & Sidecar panel API', async () => {
+  const prevSettings = getSettings();
+  const hookScript = join(PLUGIN_ROOT, 'hooks', 'post-invocation-translate.mjs');
+  const convId = '88888888-9999-4aaa-bbbb-cccccccccccc';
+  const logsDir = join(process.env.THINK_VOCAB_BRAIN_DIR, convId, '.system_generated', 'logs');
+  mkdirSync(logsDir, { recursive: true });
+  const transcriptFile = join(logsDir, 'transcript_full.jsonl');
+  writeFileSync(
+    transcriptFile,
+    [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Test JA word gloss' }),
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        thinking:
+          '出版用に受信したトリガー フレーズ。リポジトリ リリース プロトコルを確認し、`updater.mjs` を一時停止します。',
+      }),
+    ].join('\n') + '\n',
+    'utf8'
+  );
+
+  // Mock LLM handles JA->ZH sentence translation cleanly offline
+  const mockLlm = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: '已收到供出版用的触发短语。确认仓库发布协议并暂停 `updater.mjs`。',
+            },
+          },
+        ],
+      })
+    );
+  });
+  await new Promise((r) => mockLlm.listen(0, '127.0.0.1', r));
+  const llmPort = mockLlm.address().port;
+
+  const runHookOffline = (stdinPayload) =>
+    new Promise((resolveProc, rejectProc) => {
+      const child = spawn(process.execPath, [hookScript], {
+        env: {
+          ...process.env,
+          THINK_VOCAB_DATA_DIR: process.env.THINK_VOCAB_DATA_DIR,
+          THINK_VOCAB_OFFLINE_TESTS: '1',
+        },
+        windowsHide: true,
+      });
+      const outChunks = [];
+      const errChunks = [];
+      child.stdout.on('data', (c) => outChunks.push(c));
+      child.stderr.on('data', (c) => errChunks.push(c));
+      child.on('error', rejectProc);
+      child.on('close', (status) =>
+        resolveProc({
+          status,
+          stdout: Buffer.concat(outChunks).toString('utf8'),
+          stderr: Buffer.concat(errChunks).toString('utf8'),
+        })
+      );
+      child.stdin.end(JSON.stringify(stdinPayload));
+    });
+
+  const { server, url } = await startStandaloneServer(0);
+  try {
+    // 1. Hook in JA bilingual mode with inlineJaWordGloss=true
+    updateSettings({
+      studyLang: 'ja',
+      targetLang: 'zh-CN',
+      inlineTranslateEnabled: true,
+      inlineMode: 'bilingual',
+      inlineJaWordGloss: true,
+      provider: 'llm',
+      proxy: { mode: 'direct', url: '' },
+      llm: {
+        protocol: 'openai',
+        baseUrl: `http://127.0.0.1:${llmPort}/v1`,
+        apiKey: 'mock-key',
+        model: 'mock-ja-gloss',
+      },
+    });
+
+    const hookBi = await runHookOffline({
+      conversationId: 'conv-ja-gloss-bi',
+      transcriptPath: transcriptFile,
+    });
+    assert.equal(hookBi.status, 0, hookBi.stderr);
+    const mdBi = JSON.parse(hookBi.stdout).injectSteps[0].systemMessage.metadata.user_markdown;
+    assert.ok(mdBi.includes('🌐 思考日中双语 · 逐词'));
+    assert.ok(mdBi.includes('出版用(供出版)'));
+    assert.ok(mdBi.includes('受信(接收)'));
+    assert.ok(mdBi.includes('リポジトリ(仓库)'));
+    assert.ok(mdBi.includes('一時停止(暂停)'));
+    assert.ok(mdBi.includes('↳ 已收到供出版用的触发短语'));
+
+    // 2. Hook in JA original-only mode with inlineJaWordGloss=true (compact 1-to-1 without ↳ line)
+    updateSettings({ inlineMode: 'original', inlineJaWordGloss: true });
+    const hookOrig = await runHookOffline({
+      conversationId: 'conv-ja-gloss-orig',
+      transcriptPath: transcriptFile,
+    });
+    assert.equal(hookOrig.status, 0, hookOrig.stderr);
+    const mdOrig = JSON.parse(hookOrig.stdout).injectSteps[0].systemMessage.metadata.user_markdown;
+    assert.ok(mdOrig.includes('🌐 思考日语逐词'));
+    assert.ok(mdOrig.includes('プロトコル(协议)'));
+    assert.ok(!mdOrig.includes('↳'));
+
+    // 3. Hook with inlineJaWordGloss=false stays clean without inline (译文)
+    updateSettings({ inlineMode: 'original', inlineJaWordGloss: false });
+    const hookPlain = await runHookOffline({
+      conversationId: 'conv-ja-gloss-plain',
+      transcriptPath: transcriptFile,
+    });
+    assert.equal(hookPlain.status, 0, hookPlain.stderr);
+    const mdPlain = JSON.parse(hookPlain.stdout).injectSteps[0].systemMessage.metadata.user_markdown;
+    assert.ok(mdPlain.includes('🌐 思考日语'));
+    assert.ok(!mdPlain.includes('プロトコル(协议)'));
+
+    // 4. Sidecar panel API settings persistence + /api/thoughts wordGloss toggle
+    const setOff = await fetch(`${url}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ studyLang: 'ja', showJaWordGloss: false, inlineJaWordGloss: true }),
+    }).then((r) => r.json());
+    assert.equal(setOff.settings.showJaWordGloss, false);
+    assert.equal(setOff.settings.inlineJaWordGloss, true);
+
+    const prevOfflineEnv = process.env.THINK_VOCAB_OFFLINE_TESTS;
+    process.env.THINK_VOCAB_OFFLINE_TESTS = '1';
+    try {
+      const thOff = await fetch(`${url}/api/thoughts?conversationId=${convId}&studyLang=ja&wordGloss=0`).then((r) =>
+        r.json()
+      );
+      assert.equal(thOff.jaWordGlossEnabled, false);
+      assert.ok(!thOff.blocks[0].paragraphs[0].jaTokens.some((t) => Boolean(t.g)));
+
+      await fetch(`${url}/api/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ showJaWordGloss: true }),
+      });
+
+      const thOn = await fetch(`${url}/api/thoughts?conversationId=${convId}&studyLang=ja&wordGloss=1`).then((r) =>
+        r.json()
+      );
+      assert.equal(thOn.jaWordGlossEnabled, true);
+      const toks = thOn.blocks[0].paragraphs[0].jaTokens;
+      assert.ok(toks.some((t) => t.w === '出版用' && t.g === '供出版'));
+      assert.ok(toks.some((t) => t.w === '受信' && t.g === '接收'));
+      assert.ok(toks.some((t) => t.w === 'リポジトリ' && t.g === '仓库'));
+      assert.ok(toks.some((t) => t.w === '`updater.mjs`' && t.isCode && !t.g));
+    } finally {
+      if (prevOfflineEnv === undefined) delete process.env.THINK_VOCAB_OFFLINE_TESTS;
+      else process.env.THINK_VOCAB_OFFLINE_TESTS = prevOfflineEnv;
+    }
+
+    // 5. UI assets expose all selectable controls & CSS pseudo-element gloss rendering
+    const html = await (await fetch(`${url}/`)).text();
+    const css = await (await fetch(`${url}/styles.css`)).text();
+    const js = await (await fetch(`${url}/app.js`)).text();
+    assert.ok(html.includes('id="btn-ja-gloss-toggle"'));
+    assert.ok(html.includes('id="menu-inline-ja-word-gloss"'));
+    assert.ok(html.includes('id="set-show-ja-word-gloss"'));
+    assert.ok(html.includes('id="set-inline-ja-word-gloss"'));
+    assert.ok(css.includes('.tv-show-ja-gloss .tv-para-ja .w-tok[data-gloss]::after'));
+    assert.ok(js.includes('btn-ja-gloss-toggle') && js.includes('menu-inline-ja-word-gloss'));
+  } finally {
+    updateSettings(prevSettings);
+    await new Promise((r) => server.close(r));
+    await new Promise((r) => mockLlm.close(r));
+  }
+});
+
+test('live Japanese 1-to-1 word gloss E2E: online batch translation + persistent disk cache hit', { skip: OFFLINE_MODE }, async () => {
+  const paras = [
+    '出版用に受信したトリガー フレーズ。桜並木の夜景を鑑賞しながら、`config.json` の暗号化を監査します。',
+  ];
+  const r1 = await annotateJapaneseParagraphs(paras, { includeGloss: true, forceRefresh: true });
+  assert.equal(r1.tokenLists.length, 1);
+  const formatted = formatJapaneseTokensWithInlineGloss(r1.tokenLists[0]);
+  assert.ok(formatted.includes('出版用(供出版)'), formatted);
+  assert.ok(formatted.includes('受信(接收)'), formatted);
+  assert.ok(formatted.includes('トリガー(触发器)'), formatted);
+  assert.ok(formatted.includes('`config.json`') && !formatted.includes('`config.json`('), formatted);
+  assert.ok(r1.glossOnlineCount >= 2, `Expected online glosses for unseen words, got ${r1.glossOnlineCount}`);
+
+  // 2nd run must hit both Furigana cache and word-gloss disk cache with 0 online gloss calls
+  const r2 = await annotateJapaneseParagraphs(paras, { includeGloss: true });
+  assert.equal(r2.engine, 'cache');
+  assert.equal(r2.glossOnlineCount, 0);
+  assert.ok(r2.glossCacheHits >= 2);
 });

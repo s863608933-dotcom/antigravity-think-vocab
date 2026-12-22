@@ -7,6 +7,7 @@ import { detectSystemProxyUrl } from '../../lib/proxy-fetch.mjs';
 import { calculateSm2, exportVocab, getDueVocabItems } from '../../lib/sm2.mjs';
 import {
   clearFuriganaCache,
+  clearJaGlossCache,
   clearTranslationCache,
   deleteVocabItem,
   filterVocabItemsByLang,
@@ -335,12 +336,22 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
         }
         if (errs.length) translationError = errs.join('; ');
 
-        // Annotate Japanese paragraphs with morphological tokens + Furigana (disk-cached)
+        // Annotate Japanese paragraphs with morphological tokens + Furigana (+ optional 1-to-1 word glosses)
+        const wantWordGloss =
+          params.wordGloss === '1'
+            ? true
+            : params.wordGloss === '0'
+              ? false
+              : Boolean(settings.showJaWordGloss);
         try {
           const furiRes = await annotateJapaneseParagraphs(studyTexts, {
             settings,
             forceRefresh,
             timeoutMs: 5200,
+            includeGloss: wantWordGloss,
+            vocabIndex,
+            targetLang: nativeTarget,
+            glossTimeoutMs: 3200,
             offlineOnly: process.env.THINK_VOCAB_OFFLINE_TESTS === '1',
           });
           jaTokenLists = furiRes.tokenLists;
@@ -454,10 +465,19 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
       });
       const sortedBlocks = sortThinkingBlocks(enrichedBlocks, sortOrder);
 
+      const jaWordGlossEnabled =
+        studyLang === 'ja' &&
+        (params.wordGloss === '1'
+          ? true
+          : params.wordGloss === '0'
+            ? false
+            : Boolean(settings.showJaWordGloss));
+
       return jsonResponse(200, {
         conversationId: cid,
         conversationMeta,
         studyLang,
+        jaWordGlossEnabled,
         sortOrder,
         transcriptFound: Boolean(filePath),
         mtimeMs,
@@ -651,6 +671,7 @@ export async function dispatchApiRequest(pathname, method, params = {}, runtime 
     if (pathname === '/api/cache/clear' && upper === 'POST') {
       clearTranslationCache();
       clearFuriganaCache();
+      clearJaGlossCache();
       return jsonResponse(200, { ok: true, cacheStats: getCacheStats() });
     }
 
