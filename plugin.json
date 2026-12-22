@@ -1,7 +1,7 @@
 {
   "name": "think-vocab",
   "displayName": "思译伴读 · ThinkVocab",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "实时将 Antigravity AI 思考过程转为英中 / 日中双语伴读（支持顶部一键切换 EN 英语 / JA 日语独立学习空间、零依赖日语汉字假名注音 <ruby>、日汉词典含假名/罗马音/声调/JLPT、英日独立多语音朗读、宽容式汉字/假名/罗马音听写、主聊天流内联伴读与插件内一键软更新）。",
   "author": {
     "name": "s863608933-dotcom",
